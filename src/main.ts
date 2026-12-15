@@ -317,6 +317,8 @@ function drawFrame(now: number) {
         hud.banner('巢穴淨化成功！', '#c8ff9a', left > 0 ? `還剩 ${left} 個枯萎之巢` : '所有巢穴都拆掉了！');
       }
     }
+    const ptr = input.pointer;
+    renderer.aimWorld = s.phase === 'playing' ? renderer.toWorld(ptr.x, ptr.y) : null;
     renderer.render(view, dt);
     const self = view.players.find((p) => p.id === view.selfId) ?? null;
     lastSelf = self;
@@ -325,7 +327,7 @@ function drawFrame(now: number) {
       hud.render(view, dt);
       if (self?.submerged && !wasSubmerged) audio.submerge();
       wasSubmerged = !!self?.submerged;
-      audio.setSpraying(!!self?.spraying);
+      audio.setSpraying(!!self?.spraying && self.weapon !== 'balloon');
       if (!rushShown && view.timeLeft <= CONFIG.finalRushSeconds) {
         rushShown = true;
         hud.banner('最後 30 秒！', '#ffd84a', '衝刺！');

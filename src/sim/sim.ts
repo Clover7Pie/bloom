@@ -4,7 +4,7 @@ import { Ground, PURIFIED, WITHERED } from './ground';
 import { MAIN_MAP, type MapDef } from './map';
 import { movePlayer, resolveCircle } from './movement';
 import { randRange } from './rng';
-import { castUlt, fireWeapon, speedMulOf, updateProjectiles, waterMaxOf } from './weapons';
+import { castUlt, fireWeapon, speedMulOf, updateProjectiles, updateZones, waterMaxOf } from './weapons';
 import {
   IDLE_INPUT,
   type Enemy,
@@ -47,7 +47,8 @@ export function createGame({ players, seed, map = MAIN_MAP }: CreateGameOptions)
     players: [],
     enemies: [],
     nests: [],
-    droplets: [],
+    projectiles: [],
+    zones: [],
     spores: [],
     events: [],
     nextId: 1,
@@ -103,6 +104,7 @@ export function step(state: GameState, inputs: Record<string, PlayerInput>): voi
   for (const n of state.nests) if (n.alive) updateNest(state, n, dt);
   for (const e of [...state.enemies]) updateEnemy(state, e, dt);
   updateProjectiles(state, dt);
+  updateZones(state, dt);
   updateSpores(state, dt);
 
   state.timeLeft -= dt;

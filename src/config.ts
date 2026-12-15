@@ -113,6 +113,9 @@ export interface WeaponInfo {
   waterMax: number;
   speedMul: number; // 未潛入時的移速倍率
   castRange: number; // 指向型大絕的最遠施放距離；0 = 不是指向型
+  ultArea: number; // 指向型大絕的作用半徑（畫範圍預覽用）；0 = 不是指向型
+  fire?: Readonly<Record<string, number>>; // 主武器參數
+  ult?: Readonly<Record<string, number>>; // 大絕參數
 }
 
 export const DEFAULT_WEAPON: WeaponId = 'can';
@@ -128,6 +131,7 @@ export const WEAPONS = {
     waterMax: CONFIG.waterMax,
     speedMul: 1,
     castRange: 0,
+    ultArea: 0,
   },
   hose: {
     name: '澆花水管',
@@ -139,6 +143,7 @@ export const WEAPONS = {
     waterMax: 100,
     speedMul: 1,
     castRange: 0,
+    ultArea: 0,
   },
   seeder: {
     name: '播種推車',
@@ -150,6 +155,7 @@ export const WEAPONS = {
     waterMax: 100,
     speedMul: 1.15,
     castRange: 0,
+    ultArea: 0,
   },
   mister: {
     name: '霧化噴頭',
@@ -161,6 +167,7 @@ export const WEAPONS = {
     waterMax: 100,
     speedMul: 1,
     castRange: 420,
+    ultArea: 200,
   },
   jet: {
     name: '高壓水槍',
@@ -172,6 +179,7 @@ export const WEAPONS = {
     waterMax: 100,
     speedMul: 1,
     castRange: 0,
+    ultArea: 0,
   },
   spritzer: {
     name: '連發噴瓶',
@@ -183,6 +191,7 @@ export const WEAPONS = {
     waterMax: 100,
     speedMul: 1.1,
     castRange: 380,
+    ultArea: 60,
   },
   balloon: {
     name: '水球投擲器',
@@ -194,6 +203,24 @@ export const WEAPONS = {
     waterMax: 100,
     speedMul: 1,
     castRange: 450,
+    ultArea: 180,
+    fire: {
+      interval: 1 / 1.5, // 每秒 1.5 發（起始 1.2，依吞吐量測試調高）
+      range: 300, // 最遠落點
+      minRange: 60, // 最近落點
+      speed: 520, // 飛行時地面上的移動速度
+      splashRadius: 95, // 落地淨化與傷害半徑（起始 70，依吞吐量測試調大）
+      damage: 30,
+      nestMul: 1.5, // 打巢穴的傷害倍率
+      water: 8, // 每發耗水
+    },
+    ult: {
+      radius: 180, // 水球雨範圍
+      duration: 3,
+      count: 18,
+      fallTime: 0.45, // 每顆從空中落下的時間
+      splashRadius: 75,
+    },
   },
   drill: {
     name: '鑽根機',
@@ -205,6 +232,7 @@ export const WEAPONS = {
     waterMax: 130,
     speedMul: 0.9,
     castRange: 0,
+    ultArea: 0,
   },
   dew: {
     name: '露珠瓶',
@@ -216,6 +244,7 @@ export const WEAPONS = {
     waterMax: 100,
     speedMul: 1,
     castRange: 0,
+    ultArea: 0,
   },
   blower: {
     name: '吹葉機',
@@ -227,6 +256,7 @@ export const WEAPONS = {
     waterMax: 100,
     speedMul: 1,
     castRange: 420,
+    ultArea: 220,
   },
 } as const satisfies Record<WeaponId, WeaponInfo>;
 

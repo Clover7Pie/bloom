@@ -1,6 +1,7 @@
 // 世界繪製：地面、障礙物、巢穴、怪物、玩家、粒子與特效。
-import { CONFIG } from '../config';
-import type { View, ViewPlayer } from '../net/view';
+import { CONFIG, WEAPONS, type WeaponId } from '../config';
+import type { View, ViewBalloon, ViewPlayer, ViewZone } from '../net/view';
+import { aimPoint } from '../sim/weapons';
 import { PURIFIED, type Ground } from '../sim/ground';
 import type { GameEvent } from '../sim/types';
 import { dirtTexture, FLOWER_COLORS, grassTexture, hash01, PALETTE, PLAYER_COLORS, PLAYER_COLORS_DARK, stoneTexture } from './art';
@@ -29,6 +30,9 @@ interface Ring {
   width: number;
 }
 
+/** 用「噴壺水滴」粒子表現攻擊的武器（有自己外觀的武器不在這裡）。 */
+const SPRAY_VISUAL = (w: WeaponId) => w !== 'balloon';
+
 export class Renderer {
   readonly ctx: CanvasRenderingContext2D;
   private dpr = 1;
@@ -53,6 +57,8 @@ export class Renderer {
   private lastEnemyPos = new Map<number, { x: number; y: number; dir: number }>();
   hurtFlash = 0;
   time = 0;
+  /** 滑鼠在世界座標的位置（畫指向型攻擊的預覽用）；null = 不畫。 */
+  aimWorld: { x: number; y: number } | null = null;
 
   constructor(readonly canvas: HTMLCanvasElement) {
     this.ctx = canvas.getContext('2d')!;
@@ -201,10 +207,16 @@ export class Renderer {
     for (const e of events) {
       switch (e.type) {
         case 'ult':
-          this.rings.push({ x: e.x, y: e.y, r0: 20, r1: CONFIG.ultRadius, life: 0.6, max: 0.6, color: '#c8ff9a', width: 14 });
-          this.rings.push({ x: e.x, y: e.y, r0: 10, r1: CONFIG.ultRadius * 0.7, life: 0.45, max: 0.45, color: '#ffffff', width: 6 });
-          this.burst(e.x, e.y, 46, 'petal', 260);
-          this.shake = Math.max(this.shake, 10);
+          this.ultEffect(e.weapon, e.x, e.y, e.angle);
+          break;
+        case 'shot':
+          this.shotEffect(e.weapon, e.x, e.y, e.a);
+          break;
+        case 'splash':
+          this.rings.push({ x: e.x, y: e.y, r0: 8, r1: e.r, life: 0.35, max: 0.35, color: '#bfe9ff', width: 7 });
+          this.burst(e.x, e.y, 12, 'speck', 180, PALETTE.water);
+          this.burst(e.x, e.y, 6, 'speck', 120, PALETTE.grassLight);
+          this.shake = Math.max(this.shake, 2);
           break;
         case 'nestDestroyed':
           this.rings.push({ x: e.x, y: e.y, r0: 30, r1: CONFIG.nestBurstRadius, life: 0.8, max: 0.8, color: '#e8ffb0', width: 18 });
@@ -242,6 +254,33 @@ export class Renderer {
     }
   }
 
+  private ultEffect(weapon: WeaponId, x: number, y: number, _angle: number) {
+    switch (weapon) {
+      case 'balloon':
+        this.rings.push({ x, y, r0: 10, r1: 70, life: 0.4, max: 0.4, color: '#bfe9ff', width: 8 });
+        this.burst(x, y, 16, 'puff', 90, '#d8ecf5');
+        this.shake = Math.max(this.shake, 4);
+        break;
+      default:
+        this.rings.push({ x, y, r0: 20, r1: CONFIG.ultRadius, life: 0.6, max: 0.6, color: '#c8ff9a', width: 14 });
+        this.rings.push({ x, y, r0: 10, r1: CONFIG.ultRadius * 0.7, life: 0.45, max: 0.45, color: '#ffffff', width: 6 });
+        this.burst(x, y, 46, 'petal', 260);
+        this.shake = Math.max(this.shake, 10);
+    }
+  }
+
+  private shotEffect(weapon: WeaponId, x: number, y: number, a: number) {
+    const mx = x + Math.cos(a) * (CONFIG.playerRadius + 14);
+    const my = y + Math.sin(a) * (CONFIG.playerRadius + 14);
+    switch (weapon) {
+      case 'balloon':
+        this.burst(mx, my, 5, 'puff', 60, '#e9f6ff');
+        break;
+      default:
+        break;
+    }
+  }
+
   private burst(x: number, y: number, n: number, kind: Particle['kind'], speed: number, color?: string) {
     for (let i = 0; i < n; i++) {
       const a = Math.random() * Math.PI * 2;
@@ -260,6 +299,11 @@ export class Renderer {
         spin: Math.random() * Math.PI * 2,
       });
     }
+  }
+
+  /** 畫面座標（CSS 像素）→ 世界座標。 */
+  toWorld(x: number, y: number) {
+    return { x: (x - this.cssW / 2) / this.scale + this.camX, y: (y - this.cssH / 2) / this.scale + this.camY };
   }
 
   /** 世界座標 → 畫面座標（CSS 像素）。 */
@@ -300,6 +344,7 @@ export class Renderer {
 
     ctx.drawImage(this.groundCanvas!, 0, 0);
     this.drawObstacles(view);
+    for (const z of view.zones) this.drawZone(z, dt);
     for (const n of view.nests) this.drawNest(n.x, n.y, n.hp / n.maxHp, n.alive);
     for (const sp of view.spores) this.drawSpore(sp.x, sp.y);
     for (const e of view.enemies) {
@@ -310,7 +355,9 @@ export class Renderer {
     this.updateParticles(dt, 'drop');
     const ordered = [...view.players].sort((a, b) => a.y - b.y);
     for (const p of ordered) this.drawPlayer(p, p.id === view.selfId);
+    for (const b of view.balloons) this.drawBalloon(b);
     this.updateParticles(dt, 'other');
+    if (self) this.drawAimPreview(self);
     this.drawRings(dt);
 
     this.hurtFlash = Math.max(0, this.hurtFlash - dt * 2.5);
@@ -568,25 +615,9 @@ export class Renderer {
     ctx.ellipse(p.x + 3, p.y + 8, r * 1.05, r * 0.6, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // 噴壺
     const ax = Math.cos(p.aim);
     const ay = Math.sin(p.aim);
-    ctx.save();
-    ctx.translate(p.x + ax * (r - 2), p.y + ay * (r - 2));
-    ctx.rotate(p.aim);
-    ctx.fillStyle = '#7fb3c9';
-    roundRect(ctx, -4, -6, 12, 12, 3);
-    ctx.fill();
-    ctx.strokeStyle = '#4c7f95';
-    ctx.lineWidth = 2;
-    ctx.stroke();
-    ctx.strokeStyle = '#4c7f95';
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.moveTo(6, 0);
-    ctx.lineTo(16, -3);
-    ctx.stroke();
-    ctx.restore();
+    this.drawWeapon(p, r);
 
     // 身體
     ctx.fillStyle = dark;
@@ -648,6 +679,148 @@ export class Renderer {
     }
   }
 
+  /** 角色手上的武器外形。 */
+  private drawWeapon(p: ViewPlayer, r: number) {
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.translate(p.x + Math.cos(p.aim) * (r - 2), p.y + Math.sin(p.aim) * (r - 2));
+    ctx.rotate(p.aim);
+    switch (p.weapon) {
+      case 'balloon': {
+        // 投擲筒：粗短的綠色筒子，筒口塞著一顆水球
+        ctx.fillStyle = '#5b8a4a';
+        roundRect(ctx, -6, -8, 22, 16, 5);
+        ctx.fill();
+        ctx.strokeStyle = '#35592a';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.fillStyle = '#7cc7ff';
+        ctx.beginPath();
+        ctx.arc(17, 0, 6, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = 'rgba(255,255,255,0.7)';
+        ctx.beginPath();
+        ctx.arc(15, -2, 2, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+      default: {
+        // 噴壺
+        ctx.fillStyle = '#7fb3c9';
+        roundRect(ctx, -4, -6, 12, 12, 3);
+        ctx.fill();
+        ctx.strokeStyle = '#4c7f95';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(6, 0);
+        ctx.lineTo(16, -3);
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+
+  /** 拋物線水球：地上是影子，球本身畫在飛行高度上。 */
+  private drawBalloon(b: ViewBalloon) {
+    const ctx = this.ctx;
+    const h = b.falling ? (1 - b.progress) * 150 : Math.sin(b.progress * Math.PI) * 70;
+    const shadow = 0.18 + (1 - h / 150) * 0.22;
+    ctx.fillStyle = `rgba(0,0,0,${shadow})`;
+    ctx.beginPath();
+    ctx.ellipse(b.x, b.y + 4, 8, 4, 0, 0, Math.PI * 2);
+    ctx.fill();
+    const y = b.y - h;
+    ctx.fillStyle = '#5cb8ff';
+    ctx.beginPath();
+    ctx.ellipse(b.x, y, 8, 9, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#2f7fc0';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(255,255,255,0.75)';
+    ctx.beginPath();
+    ctx.ellipse(b.x - 3, y - 3, 2.5, 3.5, -0.5, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  /** 場地效果。 */
+  private drawZone(z: ViewZone, dt: number) {
+    const ctx = this.ctx;
+    if (z.kind === 'rain') {
+      const fade = Math.min(1, z.left * 2);
+      ctx.globalAlpha = 0.22 * fade;
+      ctx.fillStyle = '#7cc7ff';
+      ctx.beginPath();
+      ctx.arc(z.x, z.y, z.r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 0.7 * fade;
+      ctx.strokeStyle = '#d8f0ff';
+      ctx.lineWidth = 3;
+      ctx.setLineDash([12, 10]);
+      ctx.lineDashOffset = -this.time * 30;
+      ctx.beginPath();
+      ctx.arc(z.x, z.y, z.r, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.globalAlpha = 1;
+      // 雨絲
+      if (Math.random() < dt * 40) {
+        const a = Math.random() * Math.PI * 2;
+        const d = z.r * Math.sqrt(Math.random());
+        this.particles.push({ x: z.x + Math.cos(a) * d, y: z.y + Math.sin(a) * d - 120, vx: 0, vy: 600, life: 0.2, max: 0.2, size: 1.6, color: '#e4f4ff', kind: 'speck' });
+      }
+    }
+  }
+
+  /** 指向型攻擊的預覽：大絕集滿時畫施放距離圈與落點範圍；水球投擲器另外畫平常的落點準星。 */
+  private drawAimPreview(self: ViewPlayer) {
+    const aim = this.aimWorld;
+    if (!aim || self.downed || self.submerged) return;
+    const ctx = this.ctx;
+    const w = WEAPONS[self.weapon];
+    const angle = Math.atan2(aim.y - self.y, aim.x - self.x);
+    const dist = Math.hypot(aim.x - self.x, aim.y - self.y);
+    if (w.castRange > 0 && self.ult >= 1) {
+      ctx.globalAlpha = 0.5;
+      ctx.strokeStyle = '#c8ff9a';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([8, 8]);
+      ctx.beginPath();
+      ctx.arc(self.x, self.y, w.castRange, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      const c = aimPoint(self, angle, dist, 0, w.castRange);
+      ctx.globalAlpha = 0.18 + Math.sin(this.time * 6) * 0.05;
+      ctx.fillStyle = '#c8ff9a';
+      ctx.beginPath();
+      ctx.arc(c.x, c.y, w.ultArea, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 0.8;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(c.x, c.y, w.ultArea, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+    if (self.weapon === 'balloon') {
+      const f = WEAPONS.balloon.fire;
+      const t = aimPoint(self, angle, dist, f.minRange, f.range);
+      ctx.globalAlpha = 0.55;
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(t.x, t.y, f.splashRadius, 0, Math.PI * 2);
+      ctx.moveTo(t.x - 8, t.y);
+      ctx.lineTo(t.x + 8, t.y);
+      ctx.moveTo(t.x, t.y - 8);
+      ctx.lineTo(t.x, t.y + 8);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+  }
+
   private nameTag(p: ViewPlayer, col: string, dy: number) {
     const ctx = this.ctx;
     ctx.font = 'bold 12px "Noto Sans TC", "Microsoft JhengHei", sans-serif';
@@ -662,7 +835,7 @@ export class Renderer {
   /** 純視覺的噴灑水滴（真正的淨化由房主模擬）。 */
   private emitSpray(players: ViewPlayer[], dt: number) {
     for (const p of players) {
-      if (!p.spraying || p.submerged || p.downed) {
+      if (!p.spraying || p.submerged || p.downed || !SPRAY_VISUAL(p.weapon)) {
         this.sprayAcc.delete(p.id);
         continue;
       }

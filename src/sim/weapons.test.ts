@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { CONFIG, type WeaponId } from '../config';
+import { CONFIG, WEAPONS, type WeaponId } from '../config';
 import { PURIFIED } from './ground';
 import { makeMap } from './map';
-import { createGame, step } from './sim';
+import { addEnemy, createGame, step } from './sim';
 import { IDLE_INPUT, type GameState, type PlayerInput } from './types';
 
 const DT_TICKS = (sec: number) => Math.round(sec * CONFIG.tickRate);
@@ -38,7 +38,7 @@ function throughput(weapon: WeaponId): number {
 }
 
 /** 已經實作完成的武器；吞吐量要在噴壺的 ±25% 內。 */
-const DONE: WeaponId[] = ['can'];
+const DONE: WeaponId[] = ['can', 'balloon'];
 
 describe('選武器', () => {
   it('開局時每個玩家拿到自己選的武器，起始水量等於該武器的水量上限', () => {
@@ -134,6 +134,132 @@ describe('結算', () => {
     s.timeLeft = 0.01;
     run(s, 2);
     expect(s.result!.players[0].weapon).toBe('balloon');
+  });
+});
+
+/** 把玩家放到 (x, y)，回傳玩家。 */
+function placeAt(s: GameState, x: number, y: number) {
+  const p = s.players[0];
+  p.x = x;
+  p.y = y;
+  return p;
+}
+
+describe('水球投擲器', () => {
+  const B = WEAPONS.balloon;
+
+  it('水球落在滑鼠指的位置，飛行途中不會淨化地面', () => {
+    const s = openGame('balloon');
+    placeAt(s, 400, 400);
+    step(s, { a: input({ fire: true, aim: 0, aimDist: 200 }) });
+    run(s, DT_TICKS(1.2));
+    expect(s.ground.at(600, 400)).toBe(PURIFIED);
+    expect(s.ground.at(600, 400 + B.fire.splashRadius - 8)).toBe(PURIFIED);
+    expect(s.ground.at(480, 400)).not.toBe(PURIFIED);
+  });
+
+  it('滑鼠超出射程時，水球落在最遠處（300）', () => {
+    const s = openGame('balloon');
+    placeAt(s, 400, 400);
+    step(s, { a: input({ fire: true, aim: 0, aimDist: 1000 }) });
+    run(s, DT_TICKS(1.5));
+    expect(s.ground.at(700, 400)).toBe(PURIFIED);
+    expect(s.ground.at(900, 400)).not.toBe(PURIFIED);
+  });
+
+  it('落地時對範圍內的每隻怪物造成傷害', () => {
+    const s = openGame('balloon');
+    placeAt(s, 400, 400);
+    const a = addEnemy(s, 'spitter', 610, 400);
+    const b = addEnemy(s, 'spitter', 590, 420);
+    a.hp = b.hp = 999;
+    step(s, { a: input({ fire: true, aim: 0, aimDist: 200 }) });
+    run(s, DT_TICKS(1.2));
+    expect(a.hp).toBe(999 - B.fire.damage);
+    expect(b.hp).toBe(999 - B.fire.damage);
+  });
+
+  it('打巢穴的傷害是 1.5 倍', () => {
+    const map = makeMap({ width: 1600, height: 800, spawn: { x: 100, y: 400, radius: 60 }, nests: [{ x: 700, y: 400 }] });
+    const s = createGame({ players: [{ id: 'a', name: '阿花', color: 0, weapon: 'balloon' }], seed: 5, map });
+    placeAt(s, 450, 400);
+    const hp = s.nests[0].hp;
+    step(s, { a: input({ fire: true, aim: 0, aimDist: 250 }) });
+    run(s, DT_TICKS(1.2));
+    expect(s.nests[0].hp).toBe(hp - B.fire.damage * 1.5);
+  });
+
+  it('每丟一顆都會消耗生命水，沒水就丟不出去', () => {
+    const s = openGame('balloon');
+    const p = placeAt(s, 400, 400);
+    step(s, { a: input({ fire: true, aim: 0, aimDist: 200 }) });
+    expect(p.water).toBeCloseTo(B.waterMax - B.fire.water, 5);
+    p.water = 0;
+    run(s, DT_TICKS(0.6), { a: input({ fire: true, aim: Math.PI / 2, aimDist: 200 }) });
+    expect(s.ground.at(400, 600)).not.toBe(PURIFIED); // 沒水，往下丟不出去
+    expect(s.ground.at(600, 400)).toBe(PURIFIED); // 已經丟出去的第一顆照樣落地
+  });
+});
+
+describe('大絕：豪雨轟炸', () => {
+  const U = WEAPONS.balloon.ult;
+
+  function rainGame() {
+    const s = openGame('balloon');
+    const p = placeAt(s, 400, 400);
+    p.ult = 1;
+    return { s, p };
+  }
+
+  it('在滑鼠位置降下水球雨：範圍內淨化並傷害怪物，而且不集氣', () => {
+    const { s, p } = rainGame();
+    const bug = addEnemy(s, 'spitter', 700, 400);
+    bug.hp = 9999;
+    step(s, { a: input({ ult: true, aim: 0, aimDist: 300 }) });
+    run(s, DT_TICKS(U.duration + 0.6));
+    expect(bug.hp).toBeLessThan(9999 - WEAPONS.balloon.fire.damage * 3);
+    let purified = 0;
+    for (let k = 0; k < 12; k++) {
+      const a = (k / 12) * Math.PI * 2;
+      if (s.ground.at(700 + Math.cos(a) * 80, 400 + Math.sin(a) * 80) === PURIFIED) purified++;
+    }
+    expect(purified).toBeGreaterThanOrEqual(8);
+    expect(s.ground.at(700 + U.radius + 80, 400)).not.toBe(PURIFIED);
+    expect(p.ult).toBe(0);
+    expect(p.stats.purified).toBeGreaterThan(200);
+  });
+
+  it('3 秒內剛好落下 18 顆水球', () => {
+    const { s } = rainGame();
+    step(s, { a: input({ ult: true, aim: 0, aimDist: 300 }) });
+    run(s, DT_TICKS(U.duration + 1));
+    expect(s.events.filter((e) => e.type === 'splash')).toHaveLength(18);
+  });
+
+  it('滑鼠超出施放距離時，放在最遠處', () => {
+    const { s } = rainGame();
+    step(s, { a: input({ ult: true, aim: 0, aimDist: 5000 }) });
+    run(s, DT_TICKS(U.duration + 0.6));
+    const far = 400 + WEAPONS.balloon.castRange;
+    expect(s.ground.at(far, 400)).toBe(PURIFIED);
+    expect(s.ground.at(far + U.radius + 80, 400)).not.toBe(PURIFIED);
+  });
+
+  it('施放者倒地或離開後，水球雨照常落完', () => {
+    for (const leave of ['down', 'gone'] as const) {
+      const { s, p } = rainGame();
+      step(s, { a: input({ ult: true, aim: 0, aimDist: 300 }) });
+      if (leave === 'down') {
+        p.hp = 0;
+        p.downed = true;
+        p.respawnTimer = 99;
+      } else {
+        s.players = [];
+      }
+      const before = s.ground.purifiedCount;
+      run(s, DT_TICKS(U.duration + 0.6));
+      expect(s.ground.purifiedCount).toBeGreaterThan(before + 150);
+    }
   });
 });
 

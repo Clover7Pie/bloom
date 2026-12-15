@@ -1,4 +1,5 @@
 // 全部用 WebAudio 即時合成的音效與配樂，沒有外部音檔。
+import type { WeaponId } from '../config';
 import type { GameEvent } from '../sim/types';
 
 type Track = 'menu' | 'match' | null;
@@ -292,10 +293,20 @@ export class AudioEngine {
           this.noiseHit(t, 0.6, 0.25, 'lowpass', 900, this.sfxBus, 1, 120);
           [84, 88, 91, 96].forEach((m, i) => this.tone(midiHz(m), t + 0.15 + i * 0.07, 0.4, 'triangle', 0.15, this.sfxBus));
           break;
-        case 'ult': {
-          const v = Math.max(0.3, near(e.x, e.y));
-          this.noiseHit(t, 0.6, 0.25 * v, 'bandpass', 400, this.sfxBus, 1.5, 5000);
-          [65, 69, 72, 77].forEach((m) => this.tone(midiHz(m), t + 0.05, 0.9, 'triangle', 0.12 * v, this.sfxBus, 0.05));
+        case 'ult':
+          this.ult(e.weapon, t, Math.max(0.3, near(e.x, e.y)));
+          break;
+        case 'shot': {
+          const v = e.by === selfId ? 1 : near(e.x, e.y) * 0.6;
+          if (v > 0) this.shot(e.weapon, t, v);
+          break;
+        }
+        case 'splash': {
+          const v = near(e.x, e.y);
+          if (v > 0 && hits++ < 4) {
+            this.noiseHit(t, 0.22, 0.16 * v, 'lowpass', 1400, this.sfxBus, 1, 300);
+            this.tone(340, t, 0.16, 'sine', 0.14 * v, this.sfxBus, 0.003, 110);
+          }
           break;
         }
         case 'playerHurt':
@@ -320,6 +331,33 @@ export class AudioEngine {
         default:
           break;
       }
+    }
+  }
+
+  /** 各武器的大絕音效。 */
+  private ult(weapon: WeaponId, t: number, v: number) {
+    switch (weapon) {
+      case 'balloon':
+        // 遠方雷聲＋往下掉的音
+        this.noiseHit(t, 1.4, 0.3 * v, 'lowpass', 260, this.sfxBus, 0.8, 80);
+        [79, 76, 72, 67].forEach((m, i) => this.tone(midiHz(m), t + 0.05 + i * 0.09, 0.4, 'triangle', 0.1 * v, this.sfxBus));
+        break;
+      default:
+        this.noiseHit(t, 0.6, 0.25 * v, 'bandpass', 400, this.sfxBus, 1.5, 5000);
+        [65, 69, 72, 77].forEach((m) => this.tone(midiHz(m), t + 0.05, 0.9, 'triangle', 0.12 * v, this.sfxBus, 0.05));
+    }
+  }
+
+  /** 單發武器的射擊音效。 */
+  private shot(weapon: WeaponId, t: number, v: number) {
+    switch (weapon) {
+      case 'balloon':
+        // 「啵」的投擲聲
+        this.tone(220, t, 0.14, 'sine', 0.22 * v, this.sfxBus, 0.003, 90);
+        this.noiseHit(t, 0.08, 0.06 * v, 'lowpass', 900, this.sfxBus);
+        break;
+      default:
+        break;
     }
   }
 

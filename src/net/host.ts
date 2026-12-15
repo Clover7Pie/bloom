@@ -1,12 +1,14 @@
 // 房主會話：管理大廳、跑權威模擬、送快照給所有客戶端。
 import { CONFIG, DEFAULT_WEAPON, isWeaponId, type WeaponId } from '../config';
 import { createGame, step } from '../sim/sim';
-import { IDLE_INPUT, type GameEvent, type GameState, type MatchResult, type PlayerInput, type PlayerSlot } from '../sim/types';
+import { IDLE_INPUT, type GameEvent, type GameState, type MatchResult, type PlayerInput, type PlayerSlot, type Projectile } from '../sim/types';
 import { encodeCellDiff, round1, sanitizeInput, type HostMsg, type Snapshot } from './protocol';
 import type { HostEndpoint, Link } from './transport';
 import type { GameSession, SessionPhase, View } from './view';
 
 const HOST_ID = 'h';
+
+const progressOf = (b: Projectile) => (b.maxLife > 0 ? Math.max(0, Math.min(1, 1 - b.life / b.maxLife)) : 1);
 const INPUT_QUEUE_MAX = 8;
 
 interface Remote {
@@ -207,6 +209,10 @@ export class HostSession implements GameSession {
       enemies: game.enemies.map((e) => ({ id: e.id, k: e.kind, x: round1(e.x), y: round1(e.y), hp: Math.round(e.hp) })),
       nests: game.nests.map((n) => ({ id: n.id, hp: Math.round(n.hp), alive: n.alive })),
       spores: game.spores.map((s) => ({ id: s.id, x: round1(s.x), y: round1(s.y) })),
+      balloons: game.projectiles
+        .filter((b) => b.kind === 'balloon')
+        .map((b) => ({ id: b.id, x: round1(b.x), y: round1(b.y), p: Math.round(progressOf(b) * 100) / 100, f: b.falling ? 1 : 0 })),
+      zones: game.zones.map((z) => ({ id: z.id, k: z.kind, x: round1(z.x), y: round1(z.y), r: z.r, l: round1(z.left) })),
       g,
       ev,
     };
@@ -223,6 +229,10 @@ export class HostSession implements GameSession {
       enemies: game.enemies.map((e) => ({ id: e.id, kind: e.kind, x: e.x, y: e.y, hp: e.hp })),
       nests: game.nests.map((n) => ({ id: n.id, x: n.x, y: n.y, hp: n.hp, maxHp: n.maxHp, alive: n.alive })),
       spores: game.spores.map((s) => ({ id: s.id, x: s.x, y: s.y })),
+      balloons: game.projectiles
+        .filter((b) => b.kind === 'balloon')
+        .map((b) => ({ id: b.id, x: b.x, y: b.y, progress: progressOf(b), falling: b.falling })),
+      zones: game.zones.map((z) => ({ id: z.id, kind: z.kind, x: z.x, y: z.y, r: z.r, left: z.left })),
       timeLeft: game.timeLeft,
     };
   }

@@ -79,13 +79,38 @@ export interface Nest {
   spreadAcc: number;
 }
 
-export interface Droplet {
+/**
+ * 彈體。drop = 噴壺的水滴；balloon = 拋物線水球（地面位置直線移動，落地才結算）。
+ * falling = 從空中直直落下（豪雨），fromUlt = 大絕產生的，淨化不集氣。
+ */
+export type ProjectileKind = 'drop' | 'balloon';
+
+export interface Projectile {
+  id: number;
+  kind: ProjectileKind;
   x: number;
   y: number;
   vx: number;
   vy: number;
   life: number;
+  maxLife: number;
   owner: string;
+  fromUlt: boolean;
+  falling: boolean;
+}
+
+/** 場地效果：放在地上、持續一段時間的東西。擁有者倒地或離開後照常進行到結束。 */
+export type ZoneKind = 'rain';
+
+export interface Zone {
+  id: number;
+  kind: ZoneKind;
+  x: number;
+  y: number;
+  r: number;
+  left: number; // 剩餘秒數
+  owner: string;
+  spawned: number; // 豪雨：已經落下幾顆
 }
 
 export interface Spore {
@@ -108,6 +133,8 @@ export type GameEvent =
   | { type: 'sporeLand'; x: number; y: number }
   | { type: 'sporeShot'; x: number; y: number }
   | { type: 'enemySpawn'; x: number; y: number }
+  | { type: 'shot'; by: string; weapon: WeaponId; x: number; y: number; a: number }
+  | { type: 'splash'; x: number; y: number; r: number }
   | { type: 'end' };
 
 export interface PlayerResult extends PlayerSlot {
@@ -130,7 +157,8 @@ export interface GameState {
   players: Player[];
   enemies: Enemy[];
   nests: Nest[];
-  droplets: Droplet[];
+  projectiles: Projectile[];
+  zones: Zone[];
   spores: Spore[];
   events: GameEvent[];
   nextId: number;

@@ -2,7 +2,7 @@
 import type { WeaponId } from '../config';
 import type { Ground } from '../sim/ground';
 import type { MapDef } from '../sim/map';
-import type { EnemyKind, GameEvent, MatchResult, PlayerInput, PlayerSlot } from '../sim/types';
+import type { EnemyKind, GameEvent, MatchResult, PlayerInput, PlayerSlot, ZoneKind } from '../sim/types';
 
 export interface ViewPlayer extends PlayerSlot {
   x: number;
@@ -34,6 +34,23 @@ export interface ViewNest {
   alive: boolean;
 }
 
+export interface ViewBalloon {
+  id: number;
+  x: number;
+  y: number;
+  progress: number; // 0..1
+  falling: boolean;
+}
+
+export interface ViewZone {
+  id: number;
+  kind: ZoneKind;
+  x: number;
+  y: number;
+  r: number;
+  left: number;
+}
+
 export interface View {
   map: MapDef;
   ground: Ground;
@@ -42,6 +59,8 @@ export interface View {
   enemies: ViewEnemy[];
   nests: ViewNest[];
   spores: { id: number; x: number; y: number }[];
+  balloons: ViewBalloon[];
+  zones: ViewZone[];
   timeLeft: number;
 }
 

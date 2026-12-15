@@ -139,6 +139,26 @@ describe('選武器', () => {
   });
 });
 
+describe('水球與場地效果的同步', () => {
+  it('客戶端看得到房主丟出的水球，以及豪雨的範圍', () => {
+    const { net, host, clients } = setup(['小明']);
+    host.pickWeapon('balloon');
+    net.flush();
+    host.start();
+    net.flush();
+    const me = host.game!.players[0];
+    me.ult = 1;
+    host.tick({ ...IDLE_INPUT, fire: true, ult: true, aim: 0, aimDist: 250 });
+    net.flush();
+    for (let i = 0; i < 3; i++) tickAll(net, host, clients);
+    const v = clients[0].view(0)!;
+    expect(v.balloons.length).toBeGreaterThan(0);
+    expect(v.balloons.some((b) => !b.falling)).toBe(true);
+    expect(v.zones).toHaveLength(1);
+    expect(v.zones[0]).toMatchObject({ kind: 'rain', r: host.game!.zones[0].r });
+  });
+});
+
 describe('對局同步', () => {
   it('房主開始後，所有客戶端進入對局，初始地面與房主一致', () => {
     const { net, host, clients } = setup(['小明']);
@@ -261,7 +281,7 @@ describe('不可信的客戶端訊息', () => {
     const endpoint = net.listen();
     const host = new HostSession(endpoint, '房主', { seed: 1 });
     const evil: Link = net.connect(endpoint);
-    evil.send({ t: 'hello', name: { x: 1 } });
+    evil.send({ t: 'hello', name: { x: 1 }, w: 'balloon' });
     net.flush();
     host.start();
     net.flush();
@@ -271,10 +291,18 @@ describe('不可信的客戶端訊息', () => {
       net.flush();
       for (let i = 0; i < 10; i++) host.tick(IDLE_INPUT);
     }).not.toThrow();
+    const odd = [NaN, Infinity, -Infinity, 1e308, -50, '300', null];
+    expect(() => {
+      for (const d of odd) evil.send({ t: 'input', i: { seq: 99, mx: 0, my: 0, aim: 0, aimDist: d, fire: true, ult: true } });
+      net.flush();
+      for (let i = 0; i < 60; i++) host.tick(IDLE_INPUT);
+    }).not.toThrow();
     const p = host.game!.players.find((x) => x.id !== 'h')!;
     expect(p.name).toBe('園丁');
     expect(Number.isFinite(p.x) && Number.isFinite(p.y)).toBe(true);
     expect(Number.isFinite(p.lastSeq)).toBe(true);
+    expect(host.game!.ground.purifiedCount).toBeGreaterThan(0);
+    expect(host.game!.projectiles.every((d) => Number.isFinite(d.x) && Number.isFinite(d.y))).toBe(true);
   });
 });
 

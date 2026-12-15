@@ -236,6 +236,8 @@ export class ClientSession implements GameSession {
       enemies: (latest?.enemies ?? []).map((e) => ({ id: e.id, kind: e.k, hp: e.hp, ...lerp('e', e.id, e.x, e.y) })),
       nests: mirror.nests.map((n) => ({ id: n.id, x: n.x, y: n.y, hp: n.hp, maxHp: n.maxHp, alive: n.alive })),
       spores: (latest?.spores ?? []).map((s) => ({ id: s.id, ...lerp('s', s.id, s.x, s.y) })),
+      balloons: (latest?.balloons ?? []).map((b) => ({ id: b.id, progress: b.p, falling: b.f === 1, ...lerp('b', b.id, b.x, b.y) })),
+      zones: (latest?.zones ?? []).map((z) => ({ id: z.id, kind: z.k, x: z.x, y: z.y, r: z.r, left: z.l })),
       timeLeft: latest?.timeLeft ?? mirror.timeLeft,
     };
   }
@@ -258,7 +260,13 @@ export class ClientSession implements GameSession {
     const span = b.tick - a.tick;
     const t = span > 0 ? Math.max(0, Math.min(1, (renderTick - a.tick) / span)) : 0;
     const find = (s: Snapshot, kind: string, id: string | number) =>
-      kind === 'p' ? s.players.find((p) => p.id === id) : kind === 'e' ? s.enemies.find((e) => e.id === id) : s.spores.find((x) => x.id === id);
+      kind === 'p'
+        ? s.players.find((p) => p.id === id)
+        : kind === 'e'
+          ? s.enemies.find((e) => e.id === id)
+          : kind === 'b'
+            ? s.balloons.find((b) => b.id === id)
+            : s.spores.find((x) => x.id === id);
     return (kind: string, id: string | number, x: number, y: number) => {
       const pa = find(a, kind, id);
       const pb = find(b, kind, id);
