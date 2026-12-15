@@ -2,6 +2,8 @@
 
 1–4 人線上合作的網頁遊戲：大地枯萎了，大家拿著噴壺把枯土噴回草地。3 分鐘內淨化率達到 70% 就過關，80%、90% 分別是 2、3 星。
 
+**線上試玩：** https://clover7pie.github.io/bloom/
+
 ## 怎麼玩
 
 | 操作 | 按鍵 |
@@ -28,6 +30,8 @@ npm test           # 單元測試（Vitest）
 npm run typecheck  # 型別檢查
 npm run build      # 打包到 dist/
 ```
+
+**部署**：推送到 `main` 會由 GitHub Actions（`.github/workflows/deploy.yml`）跑測試、建置，再部署到 GitHub Pages。
 
 **本機測試連線**：在同一台電腦開兩個瀏覽器分頁，一個按「建立房間」，另一個輸入房號（或貼上邀請連結）加入。WebRTC 只能在 `localhost` 或 `https` 下運作。
 
