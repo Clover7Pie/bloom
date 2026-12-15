@@ -84,6 +84,7 @@ export interface PlayerSnap {
   x: number;
   y: number;
   aim: number;
+  ba: number; // 水柱實際角度
   hp: number;
   water: number;
   ult: number;

@@ -3,7 +3,7 @@ import { CONFIG, type WeaponId } from '../config';
 import type { Ground } from '../sim/ground';
 import { movePlayer, type Circle, type Mover } from '../sim/movement';
 import { createGame } from '../sim/sim';
-import { speedMulOf } from '../sim/weapons';
+import { minWaterToFire, nextBeamAim, speedMulOf } from '../sim/weapons';
 import type { GameEvent, GameState, MatchResult, PlayerInput, PlayerSlot } from '../sim/types';
 import { applyCellDiff, type HostMsg, type Snapshot } from './protocol';
 import type { Link } from './transport';
@@ -36,6 +36,7 @@ export class ClientSession implements GameSession {
   private pending: PlayerInput[] = [];
   private pred: Mover = { x: 0, y: 0, submerged: false, downed: false };
   private lastInput: PlayerInput | null = null;
+  private beamAim = 0; // 自己的水柱角度：本地照房主同樣的規則算，不必等快照
   private smoothX = 0;
   private smoothY = 0;
   private lastViewAt: number | null = null;
@@ -57,6 +58,22 @@ export class ClientSession implements GameSession {
   pickWeapon(w: WeaponId) {
     if (this.phase === 'closed') return;
     this.link.send({ t: 'pick', w });
+  }
+
+  private selfWeapon(): WeaponId {
+    return this.mirror?.players.find((p) => p.id === this.selfId)?.weapon ?? 'can';
+  }
+
+  /** 照房主的規則推進自己的水柱角度一格。water = 目前已知的生命水。 */
+  private stepBeam(input: PlayerInput, water: number) {
+    const weapon = this.selfWeapon();
+    const spraying = input.fire && !this.pred.submerged && !this.pred.downed && water >= minWaterToFire(weapon);
+    this.beamAim = nextBeamAim(weapon, this.beamAim, input.aim, spraying);
+  }
+
+  /** 最新快照裡自己的生命水。 */
+  private knownWater(): number {
+    return this.buffer.at(-1)?.snap.players.find((p) => p.id === this.selfId)?.water ?? Infinity;
   }
 
   /** 自己目前的移速倍率（預測移動用）。 */
@@ -157,9 +174,13 @@ export class ClientSession implements GameSession {
     const beforeY = this.pred.y;
     this.pending = this.pending.filter((i) => i.seq > me.seq);
     this.pred = { x: me.x, y: me.y, submerged: me.sub, downed: me.down };
+    this.beamAim = me.ba;
     const solids = this.solids();
     const mul = this.speedMul();
-    for (const input of this.pending) movePlayer(this.pred, input, this.mirror.ground, this.mirror.map, solids, 1 / CONFIG.tickRate, mul);
+    for (const input of this.pending) {
+      movePlayer(this.pred, input, this.mirror.ground, this.mirror.map, solids, 1 / CONFIG.tickRate, mul);
+      this.stepBeam(input, me.water);
+    }
     // 把修正量記成視覺偏移，之後慢慢歸零，避免角色瞬移
     this.smoothX += beforeX - this.pred.x;
     this.smoothY += beforeY - this.pred.y;
@@ -172,6 +193,7 @@ export class ClientSession implements GameSession {
     this.lastInput = i;
     this.link.send({ t: 'input', i });
     this.pending.push(i);
+    this.stepBeam(i, this.knownWater());
     movePlayer(this.pred, i, this.mirror.ground, this.mirror.map, this.solids(), 1 / CONFIG.tickRate, this.speedMul());
   }
 
@@ -205,6 +227,7 @@ export class ClientSession implements GameSession {
           x: pos.x,
           y: pos.y,
           aim: sp.aim,
+          beamAim: sp.ba,
           hp: sp.hp,
           water: sp.water,
           ult: sp.ult,
@@ -223,7 +246,8 @@ export class ClientSession implements GameSession {
       me.submerged = this.pred.submerged;
       if (this.lastInput) {
         me.aim = this.lastInput.aim;
-        me.spraying = this.lastInput.fire && !me.submerged && !me.downed && me.water >= CONFIG.waterPerDroplet;
+        me.spraying = this.lastInput.fire && !me.submerged && !me.downed && me.water >= minWaterToFire(me.weapon);
+        me.beamAim = this.beamAim;
       }
     }
 

@@ -1,8 +1,8 @@
 // 各武器的主武器與大絕。模擬主迴圈只呼叫 fireWeapon / castUlt / updateProjectiles，
 // 依玩家的武器分派到各自的行為。
-import { CONFIG, WEAPONS } from '../config';
-import { BLOCKED } from './ground';
-import { damageEnemy, damageNest, enemyRadius, purifyBy } from './combat';
+import { CONFIG, WEAPONS, type WeaponId } from '../config';
+import { BLOCKED, type Ground } from './ground';
+import { damageEnemy, damageNest, distToSegment, enemyRadius, purifyBy, purifyLine } from './combat';
 import { randRange } from './rng';
 import type { GameState, Player, PlayerInput, Projectile } from './types';
 
@@ -11,6 +11,10 @@ export function fireWeapon(state: GameState, p: Player, input: PlayerInput, dt: 
   switch (p.weapon) {
     case 'balloon':
       return fireBalloon(state, p, input, dt);
+    case 'hose':
+      if (p.water < minWaterToFire(p.weapon)) return false;
+      p.beamAim = nextBeamAim(p.weapon, p.beamAim, input.aim, true);
+      return fireBeam(state, p, p.beamAim, dt, HOSE.fire);
     default:
       return fireCan(state, p, input, dt);
   }
@@ -22,6 +26,9 @@ export function castUlt(state: GameState, p: Player, input: PlayerInput) {
   switch (p.weapon) {
     case 'balloon':
       rainUlt(state, p, input);
+      break;
+    case 'hose':
+      riverUlt(state, p, input);
       break;
     default:
       bloomUlt(state, p);
@@ -74,6 +81,116 @@ function bloomUlt(state: GameState, p: Player) {
     if (n.alive && Math.hypot(n.x - p.x, n.y - p.y) <= CONFIG.ultRadius + CONFIG.nestRadius) {
       damageNest(state, n, CONFIG.ultNestDamage, p.id);
     }
+  }
+}
+
+// ── 水柱（澆花水管、鑽根機共用）──
+
+export interface BeamParams {
+  range: number;
+  width: number; // 沿線的淨化與命中半徑
+  tipRadius: number; // 末端的淨化半徑
+  dps: number;
+  nestMul: number; // 打巢穴的傷害倍率
+  waterPerSec: number;
+}
+
+/** 角度 from 往 to 轉，最多轉 maxStep（走最短的方向）。 */
+export function turnToward(from: number, to: number, maxStep: number): number {
+  let d = (to - from) % (Math.PI * 2);
+  if (d > Math.PI) d -= Math.PI * 2;
+  if (d < -Math.PI) d += Math.PI * 2;
+  if (Math.abs(d) <= maxStep) return to;
+  return from + Math.sign(d) * maxStep;
+}
+
+/**
+ * 水柱從 (x, y) 朝 angle 射出 range 遠，碰到石牆、地圖邊界或巢穴就停下。
+ * 回傳終點與擋住它的巢穴索引（-1 = 沒有）。畫面也用它來畫水柱。
+ */
+export function beamEnd(
+  ground: Ground,
+  nests: readonly { x: number; y: number; alive: boolean }[],
+  x: number,
+  y: number,
+  angle: number,
+  range: number,
+): { x: number; y: number; nest: number } {
+  const dx = Math.cos(angle);
+  const dy = Math.sin(angle);
+  let len = range;
+  const stepLen = ground.cellSize / 2;
+  for (let t = stepLen; t <= range; t += stepLen) {
+    if (ground.at(x + dx * t, y + dy * t) === BLOCKED) {
+      len = Math.max(0, t - stepLen / 2);
+      break;
+    }
+  }
+  let nest = -1;
+  const R = CONFIG.nestRadius;
+  nests.forEach((n, i) => {
+    if (!n.alive) return;
+    const proj = (n.x - x) * dx + (n.y - y) * dy;
+    if (proj <= 0) return;
+    const perp2 = (n.x - x) ** 2 + (n.y - y) ** 2 - proj * proj;
+    if (perp2 > R * R) return;
+    const hit = proj - Math.sqrt(R * R - perp2);
+    if (hit < len) {
+      len = Math.max(0, hit);
+      nest = i;
+    }
+  });
+  return { x: x + dx * len, y: y + dy * len, nest };
+}
+
+/** 噴一格水柱：沿線淨化、傷害沿線所有怪物、打擋住它的巢穴。沒水就噴不出來。 */
+function fireBeam(state: GameState, p: Player, angle: number, dt: number, b: BeamParams): boolean {
+  const cost = b.waterPerSec * dt;
+  if (p.water < cost) return false;
+  p.water -= cost;
+  const end = beamEnd(state.ground, state.nests, p.x, p.y, angle, b.range);
+  const sx = p.x + Math.cos(angle) * CONFIG.playerRadius;
+  const sy = p.y + Math.sin(angle) * CONFIG.playerRadius;
+  purifyLine(state, p.id, sx, sy, end.x, end.y, b.width);
+  purifyBy(state, p.id, end.x, end.y, b.tipRadius);
+  const hitFx = state.tick % 6 === 0;
+  for (const e of [...state.enemies]) {
+    if (distToSegment(e.x, e.y, p.x, p.y, end.x, end.y) > b.width + enemyRadius(e)) continue;
+    if (hitFx) state.events.push({ type: 'enemyHit', x: e.x, y: e.y });
+    damageEnemy(state, e, b.dps * dt, p.id);
+  }
+  if (end.nest >= 0) damageNest(state, state.nests[end.nest], b.dps * b.nestMul * dt, p.id);
+  return true;
+}
+
+// ── 澆花水管 ──
+
+const HOSE = WEAPONS.hose;
+
+/**
+ * 下一格的水柱角度：在噴就以有限轉速追向瞄準，沒在噴（包括倒地、潛入、沒水）就直接跟著瞄準。
+ * 房主模擬與客戶端預測共用，兩邊才會算出一樣的角度。
+ */
+export function nextBeamAim(weapon: WeaponId, beamAim: number, aim: number, spraying: boolean): number {
+  if (!spraying || weapon !== 'hose') return aim;
+  return turnToward(beamAim, aim, HOSE.fire.turnRate / CONFIG.tickRate);
+}
+
+/** 大地脈流：朝瞄準方向的長條洪流，淨化整條、傷害並把怪物推往兩側。 */
+function riverUlt(state: GameState, p: Player, input: PlayerInput) {
+  const u = HOSE.ult;
+  const dx = Math.cos(input.aim);
+  const dy = Math.sin(input.aim);
+  const x1 = p.x + dx * u.length;
+  const y1 = p.y + dy * u.length;
+  const half = u.width / 2;
+  purifyLine(state, p.id, p.x, p.y, x1, y1, half, true);
+  for (const e of [...state.enemies]) {
+    if (distToSegment(e.x, e.y, p.x, p.y, x1, y1) > half + enemyRadius(e)) continue;
+    const side = dx * (e.y - p.y) - dy * (e.x - p.x) >= 0 ? 1 : -1;
+    e.vx += -dy * side * u.push;
+    e.vy += dx * side * u.push;
+    damageEnemy(state, e, u.damage, p.id);
   }
 }
 
@@ -226,6 +343,18 @@ function updateDrop(state: GameState, d: Projectile, dt: number): boolean {
   }
   purifyBy(state, d.owner, d.x, d.y, CONFIG.dropletTrailRadius, d.fromUlt);
   return true;
+}
+
+/** 這一格要噴得出來，最少要有多少生命水（房主模擬與客戶端預測共用）。 */
+export function minWaterToFire(weapon: WeaponId): number {
+  switch (weapon) {
+    case 'balloon':
+      return WEAPONS.balloon.fire.water;
+    case 'hose':
+      return WEAPONS.hose.fire.waterPerSec / CONFIG.tickRate;
+    default:
+      return CONFIG.waterPerDroplet;
+  }
 }
 
 export function waterMaxOf(p: Pick<Player, 'weapon'>): number {

@@ -197,6 +197,7 @@ export class HostSession implements GameSession {
         x: p.x,
         y: p.y,
         aim: Math.round(p.aim * 100) / 100,
+        ba: Math.round(p.beamAim * 1000) / 1000,
         hp: Math.round(p.hp),
         water: Math.round(p.water),
         ult: Math.round(p.ult * 100) / 100,

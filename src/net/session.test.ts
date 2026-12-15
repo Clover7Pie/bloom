@@ -159,6 +159,54 @@ describe('水球與場地效果的同步', () => {
   });
 });
 
+describe('水柱角度的同步', () => {
+  it('其他玩家的水柱角度從快照取得；自己的水柱角度本地預測，和房主一致', () => {
+    const { net, host, clients } = setup(['小明']);
+    host.pickWeapon('hose');
+    clients[0].pickWeapon('hose');
+    net.flush();
+    host.start();
+    net.flush();
+    const c = clients[0];
+    const hostSelf = () => host.game!.players.find((p) => p.id === 'h')!;
+    const hostClient = () => host.game!.players.find((p) => p.id === c.selfId)!;
+    const fire = (aim: number) => {
+      c.tick(move({ fire: true, aim }));
+      net.flush();
+      host.tick({ ...IDLE_INPUT, fire: true, aim });
+      net.flush();
+    };
+    for (let i = 0; i < 6; i++) fire(0);
+    for (let i = 0; i < 4; i++) fire(Math.PI / 2);
+    const v = c.view(0)!;
+    const remote = v.players.find((p) => p.id === 'h')!;
+    const self = v.players.find((p) => p.id === c.selfId)!;
+    expect(hostSelf().beamAim).toBeGreaterThan(0.2);
+    expect(hostSelf().beamAim).toBeLessThan(Math.PI / 2 - 0.2);
+    expect(remote.beamAim).toBeCloseTo(hostSelf().beamAim, 1);
+    expect(self.beamAim).toBeCloseTo(hostClient().beamAim, 2); // 快照的角度取到 0.001
+  });
+});
+
+describe('水柱角度在沒水時的同步', () => {
+  it('沒水時水柱方向直接跟著瞄準，客戶端的預測和房主一致', () => {
+    const { net, host, clients } = setup(['小明']);
+    clients[0].pickWeapon('hose');
+    net.flush();
+    host.start();
+    net.flush();
+    const c = clients[0];
+    const hostClient = () => host.game!.players.find((p) => p.id === c.selfId)!;
+    for (let i = 0; i < 3; i++) tickAll(net, host, clients, [{ fire: true, aim: 0 }]);
+    hostClient().water = 0;
+    for (let i = 0; i < 4; i++) tickAll(net, host, clients, [{ fire: true, aim: Math.PI / 2 }]);
+    const self = c.view(0)!.players.find((p) => p.id === c.selfId)!;
+    expect(hostClient().beamAim).toBeCloseTo(Math.PI / 2, 5);
+    expect(self.beamAim).toBeCloseTo(hostClient().beamAim, 2);
+    expect(self.spraying).toBe(false);
+  });
+});
+
 describe('對局同步', () => {
   it('房主開始後，所有客戶端進入對局，初始地面與房主一致', () => {
     const { net, host, clients } = setup(['小明']);

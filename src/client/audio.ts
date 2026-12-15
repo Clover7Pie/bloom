@@ -218,8 +218,10 @@ export class AudioEngine {
 
   // ── 音效 ──
 
-  /** 自己在噴灑時持續的水聲。 */
-  setSpraying(on: boolean) {
+  private sprayFilter: BiquadFilterNode | null = null;
+
+  /** 自己在噴灑時持續的水聲；水管的水柱比較低沉。 */
+  setSpraying(on: boolean, weapon: WeaponId = 'can') {
     const ctx = this.ctx;
     if (!ctx) return;
     if (!this.sprayGain) {
@@ -230,12 +232,14 @@ export class AudioEngine {
       f.type = 'bandpass';
       f.frequency.value = 2600;
       f.Q.value = 0.6;
+      this.sprayFilter = f;
       this.sprayGain = ctx.createGain();
       this.sprayGain.gain.value = 0;
       src.connect(f).connect(this.sprayGain).connect(this.sfxBus);
       src.start();
     }
-    this.sprayGain.gain.setTargetAtTime(on ? 0.09 : 0, ctx.currentTime, 0.03);
+    this.sprayFilter?.frequency.setTargetAtTime(weapon === 'hose' ? 1300 : 2600, ctx.currentTime, 0.05);
+    this.sprayGain.gain.setTargetAtTime(on ? (weapon === 'hose' ? 0.12 : 0.09) : 0, ctx.currentTime, 0.03);
   }
 
   submerge() {
@@ -337,6 +341,12 @@ export class AudioEngine {
   /** 各武器的大絕音效。 */
   private ult(weapon: WeaponId, t: number, v: number) {
     switch (weapon) {
+      case 'hose':
+        // 洪流：由低到高衝出去的水聲＋上行音階
+        this.noiseHit(t, 1.0, 0.32 * v, 'bandpass', 250, this.sfxBus, 0.9, 3200);
+        this.tone(110, t, 0.8, 'sine', 0.25 * v, this.sfxBus, 0.01, 60);
+        [60, 64, 67, 72, 76].forEach((m, i) => this.tone(midiHz(m), t + i * 0.05, 0.5, 'triangle', 0.1 * v, this.sfxBus));
+        break;
       case 'balloon':
         // 遠方雷聲＋往下掉的音
         this.noiseHit(t, 1.4, 0.3 * v, 'lowpass', 260, this.sfxBus, 0.8, 80);

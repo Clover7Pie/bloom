@@ -34,6 +34,7 @@ export interface Player extends PlayerSlot {
   x: number;
   y: number;
   aim: number;
+  beamAim: number; // 水柱實際的角度（會慢半拍追向瞄準）
   hp: number;
   water: number;
   ult: number; // 0..1

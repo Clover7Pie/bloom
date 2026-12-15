@@ -8,6 +8,7 @@ export interface ViewPlayer extends PlayerSlot {
   x: number;
   y: number;
   aim: number;
+  beamAim: number;
   hp: number;
   water: number;
   ult: number;

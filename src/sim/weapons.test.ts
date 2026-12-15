@@ -38,7 +38,7 @@ function throughput(weapon: WeaponId): number {
 }
 
 /** 已經實作完成的武器；吞吐量要在噴壺的 ±25% 內。 */
-const DONE: WeaponId[] = ['can', 'balloon'];
+const DONE: WeaponId[] = ['can', 'balloon', 'hose'];
 
 describe('選武器', () => {
   it('開局時每個玩家拿到自己選的武器，起始水量等於該武器的水量上限', () => {
@@ -260,6 +260,116 @@ describe('大絕：豪雨轟炸', () => {
       run(s, DT_TICKS(U.duration + 0.6));
       expect(s.ground.purifiedCount).toBeGreaterThan(before + 150);
     }
+  });
+});
+
+describe('澆花水管', () => {
+  const H = WEAPONS.hose;
+
+  it('水柱沿瞄準方向淨化一條長直線，射程之外和兩側不淨化', () => {
+    const s = openGame('hose');
+    placeAt(s, 400, 400);
+    run(s, DT_TICKS(0.3), { a: input({ fire: true, aim: 0 }) });
+    expect(s.ground.at(520, 400)).toBe(PURIFIED);
+    expect(s.ground.at(400 + H.fire.range - 10, 400)).toBe(PURIFIED);
+    expect(s.ground.at(400 + H.fire.range + 40, 400)).not.toBe(PURIFIED);
+    expect(s.ground.at(520, 460)).not.toBe(PURIFIED);
+  });
+
+  it('瞄準突然轉 90 度時，水柱不會立刻轉到位，而是慢慢甩過去', () => {
+    const s = openGame('hose');
+    placeAt(s, 400, 400);
+    run(s, DT_TICKS(0.2), { a: input({ fire: true, aim: 0 }) });
+    run(s, 2, { a: input({ fire: true, aim: Math.PI / 2 }) });
+    expect(s.ground.at(400, 600)).not.toBe(PURIFIED);
+    run(s, DT_TICKS(1), { a: input({ fire: true, aim: Math.PI / 2 }) });
+    expect(s.ground.at(400, 600)).toBe(PURIFIED);
+  });
+
+  it('沒在噴的時候，水柱方向直接跟著瞄準', () => {
+    const s = openGame('hose');
+    placeAt(s, 400, 400);
+    run(s, DT_TICKS(0.2), { a: input({ fire: true, aim: 0 }) });
+    run(s, 2, { a: input({ aim: Math.PI / 2 }) });
+    run(s, 2, { a: input({ fire: true, aim: Math.PI / 2 }) });
+    expect(s.ground.at(400, 600)).toBe(PURIFIED);
+  });
+
+  it('倒地期間水柱方向也跟著瞄準，復活後從新的方向開始噴', () => {
+    const s = openGame('hose');
+    const p = placeAt(s, 400, 400);
+    run(s, DT_TICKS(0.2), { a: input({ fire: true, aim: 0 }) });
+    p.hp = 0;
+    p.downed = true;
+    p.respawnTimer = 0.2;
+    while (p.downed) step(s, { a: input({ aim: Math.PI / 2 }) }); // 倒地期間把瞄準轉向下方
+    run(s, 2, { a: input({ fire: true, aim: Math.PI / 2 }) }); // 一復活就馬上噴
+    expect(s.ground.at(p.x, p.y + 150)).toBe(PURIFIED);
+  });
+
+  it('水柱會被石牆擋住', () => {
+    const map = makeMap({ width: 1600, height: 800, spawn: { x: 100, y: 400, radius: 0 }, obstacles: [{ x: 520, y: 300, w: 32, h: 200, kind: 'wall' }] });
+    const s = createGame({ players: [{ id: 'a', name: '阿花', color: 0, weapon: 'hose' }], seed: 1, map });
+    placeAt(s, 400, 400);
+    run(s, DT_TICKS(0.3), { a: input({ fire: true, aim: 0 }) });
+    expect(s.ground.at(480, 400)).toBe(PURIFIED);
+    expect(s.ground.at(600, 400)).not.toBe(PURIFIED);
+  });
+
+  it('水柱穿過怪物，對沿線每隻怪物持續造成傷害', () => {
+    const s = openGame('hose');
+    placeAt(s, 400, 400);
+    const a = addEnemy(s, 'spitter', 500, 400);
+    const b = addEnemy(s, 'spitter', 600, 400);
+    a.hp = b.hp = 999;
+    run(s, DT_TICKS(1), { a: input({ fire: true, aim: 0 }) });
+    expect(a.hp).toBeCloseTo(999 - H.fire.dps, 0);
+    expect(b.hp).toBeCloseTo(999 - H.fire.dps, 0);
+  });
+
+  it('水柱打到巢穴會持續扣血，而且不會穿過巢穴', () => {
+    const map = makeMap({ width: 1600, height: 800, spawn: { x: 100, y: 400, radius: 60 }, nests: [{ x: 560, y: 400 }] });
+    const s = createGame({ players: [{ id: 'a', name: '阿花', color: 0, weapon: 'hose' }], seed: 1, map });
+    placeAt(s, 400, 400);
+    const hp = s.nests[0].hp;
+    run(s, DT_TICKS(1), { a: input({ fire: true, aim: 0 }) });
+    expect(s.nests[0].hp).toBeCloseTo(hp - H.fire.dps, 0);
+    expect(s.ground.at(640, 400)).not.toBe(PURIFIED);
+  });
+
+  it('噴的時候持續耗水，沒水就停', () => {
+    const s = openGame('hose');
+    const p = placeAt(s, 400, 400);
+    run(s, DT_TICKS(1), { a: input({ fire: true, aim: 0 }) });
+    expect(p.water).toBeCloseTo(H.waterMax - H.fire.waterPerSec, 0);
+    p.water = 0;
+    run(s, 2, { a: input({ fire: true, aim: Math.PI / 2 }) });
+    expect(p.spraying).toBe(false);
+    expect(s.ground.at(400, 560)).not.toBe(PURIFIED);
+  });
+});
+
+describe('大絕：大地脈流', () => {
+  const U = WEAPONS.hose.ult;
+
+  it('朝瞄準方向衝出一道又寬又長的洪流：整條淨化並傷害怪物，怪物被推往兩側，而且不集氣', () => {
+    const s = openGame('hose', { width: 2000 });
+    const p = placeAt(s, 300, 400);
+    p.ult = 1;
+    // 用孢子噴吐者：枯萎蟲走過的地會變回枯土，會干擾淨化的檢查
+    const up = addEnemy(s, 'spitter', 700, 380);
+    const down = addEnemy(s, 'spitter', 700, 420);
+    up.hp = down.hp = 999;
+    step(s, { a: input({ ult: true, aim: 0 }) });
+    expect(s.ground.at(300 + U.length - 30, 400)).toBe(PURIFIED);
+    expect(s.ground.at(700, 400 + U.width / 2 - 10)).toBe(PURIFIED);
+    expect(s.ground.at(700, 400 + U.width / 2 + 40)).not.toBe(PURIFIED);
+    expect(up.hp).toBe(999 - U.damage);
+    expect(down.hp).toBe(999 - U.damage);
+    expect(up.vy).toBeLessThan(0);
+    expect(down.vy).toBeGreaterThan(0);
+    expect(p.ult).toBe(0);
+    expect(p.stats.purified).toBeGreaterThan(200); // 700 × 90 的長條約 250 格
   });
 });
 

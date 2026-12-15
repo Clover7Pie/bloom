@@ -80,6 +80,7 @@ function newPlayer(slot: PlayerSlot, at: { x: number; y: number }): Player {
     x: at.x,
     y: at.y,
     aim: 0,
+    beamAim: 0,
     hp: CONFIG.maxHp,
     water: WEAPONS[slot.weapon].waterMax,
     ult: 0,
@@ -347,6 +348,7 @@ function updatePlayer(state: GameState, p: Player, input: PlayerInput, dt: numbe
 
   if (p.downed) {
     p.spraying = false;
+    p.beamAim = input.aim; // 沒在噴，水柱方向直接跟著瞄準
     p.respawnTimer -= dt;
     if (p.respawnTimer > 0) return;
     const at = spawnPoint(state.map, p.color); // 用顏色當出生點編號，有人離開也不會錯位
@@ -369,12 +371,14 @@ function updatePlayer(state: GameState, p: Player, input: PlayerInput, dt: numbe
   const waterMax = waterMaxOf(p);
   if (p.submerged) {
     p.spraying = false;
+    p.beamAim = input.aim;
     p.sprayCooldown = Math.max(0, p.sprayCooldown - dt);
     p.water = Math.min(waterMax, p.water + CONFIG.waterRefillSubmerged * dt);
     return;
   }
 
   p.spraying = input.fire && fireWeapon(state, p, input, dt);
+  if (!p.spraying) p.beamAim = input.aim; // 沒在噴時，水柱方向直接跟著瞄準
   if (!p.spraying) {
     p.sprayCooldown = Math.max(0, p.sprayCooldown - dt);
     p.water = Math.min(waterMax, p.water + CONFIG.waterRefillIdle * dt);

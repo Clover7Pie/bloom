@@ -144,6 +144,21 @@ export const WEAPONS = {
     speedMul: 1,
     castRange: 0,
     ultArea: 0,
+    fire: {
+      range: 220, // 起始 260，依吞吐量測試調短
+      turnRate: 4, // 水柱追向瞄準的最大轉速（弧度/秒）
+      width: 10, // 水柱沿線的淨化與命中半徑
+      tipRadius: 18, // 水柱末端的淨化半徑
+      dps: 32, // 每秒傷害
+      nestMul: 1,
+      waterPerSec: 16, // 起始 13，依吞吐量測試調高
+    },
+    ult: {
+      length: 700,
+      width: 90,
+      damage: 90,
+      push: 340, // 往兩側推開的速度
+    },
   },
   seeder: {
     name: '播種推車',

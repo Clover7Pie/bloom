@@ -327,7 +327,7 @@ function drawFrame(now: number) {
       hud.render(view, dt);
       if (self?.submerged && !wasSubmerged) audio.submerge();
       wasSubmerged = !!self?.submerged;
-      audio.setSpraying(!!self?.spraying && self.weapon !== 'balloon');
+      audio.setSpraying(!!self?.spraying && self.weapon !== 'balloon', self?.weapon);
       if (!rushShown && view.timeLeft <= CONFIG.finalRushSeconds) {
         rushShown = true;
         hud.banner('最後 30 秒！', '#ffd84a', '衝刺！');
