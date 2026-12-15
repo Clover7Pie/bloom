@@ -38,7 +38,7 @@ function throughput(weapon: WeaponId): number {
 }
 
 /** 已經實作完成的武器；吞吐量要在噴壺的 ±25% 內。 */
-const DONE: WeaponId[] = ['can', 'balloon', 'hose'];
+const DONE: WeaponId[] = ['can', 'balloon', 'hose', 'jet'];
 
 describe('選武器', () => {
   it('開局時每個玩家拿到自己選的武器，起始水量等於該武器的水量上限', () => {
@@ -370,6 +370,140 @@ describe('大絕：大地脈流', () => {
     expect(down.vy).toBeGreaterThan(0);
     expect(p.ult).toBe(0);
     expect(p.stats.purified).toBeGreaterThan(200); // 700 × 90 的長條約 250 格
+  });
+});
+
+describe('高壓水槍', () => {
+  const J = WEAPONS.jet;
+
+  /** 一排 3 隻不會動的孢子噴吐者，回傳牠們。 */
+  function row(s: GameState) {
+    return [500, 560, 620].map((x) => {
+      const e = addEnemy(s, 'spitter', x, 400);
+      e.hp = 999;
+      return e;
+    });
+  }
+
+  it('一發水彈穿過第一隻怪、打中第二隻後消失', () => {
+    const s = openGame('jet');
+    placeAt(s, 400, 400);
+    const [a, b, c] = row(s);
+    step(s, { a: input({ fire: true, aim: 0 }) });
+    run(s, DT_TICKS(0.6));
+    expect(a.hp).toBe(999 - J.fire.damage);
+    expect(b.hp).toBe(999 - J.fire.damage);
+    expect(c.hp).toBe(999);
+  });
+
+  it('同一格內擠在一起的怪，水彈依沿線由近到遠打，穿透次數用完就停', () => {
+    const s = openGame('jet');
+    placeAt(s, 400, 400);
+    // 故意由遠到近加入，讓怪物清單的順序和彈道上的遠近相反
+    const [far, mid, near] = [515, 505, 495].map((x) => {
+      const e = addEnemy(s, 'spitter', x, 400);
+      e.hp = 999;
+      return e;
+    });
+    step(s, { a: input({ fire: true, aim: 0 }) });
+    run(s, DT_TICKS(0.6));
+    expect(near.hp).toBe(999 - J.fire.damage);
+    expect(mid.hp).toBe(999 - J.fire.damage);
+    expect(far.hp).toBe(999);
+  });
+
+  it('水彈沿途淨化一條細線，落在射程盡頭', () => {
+    const s = openGame('jet');
+    placeAt(s, 400, 400);
+    step(s, { a: input({ fire: true, aim: 0 }) });
+    run(s, DT_TICKS(0.6));
+    expect(s.ground.at(560, 400)).toBe(PURIFIED);
+    expect(s.ground.at(400 + J.fire.range - 10, 400)).toBe(PURIFIED);
+    expect(s.ground.at(560, 440)).not.toBe(PURIFIED);
+    // 水彈從身體邊緣射出、飛 range 遠，落地水花半徑 splashRadius；再遠就不會淨化
+    expect(s.ground.at(400 + CONFIG.playerRadius + J.fire.range + J.fire.splashRadius + 24, 400)).not.toBe(PURIFIED);
+  });
+
+  it('每發都消耗生命水', () => {
+    const s = openGame('jet');
+    const p = placeAt(s, 400, 400);
+    step(s, { a: input({ fire: true, aim: 0 }) });
+    expect(p.water).toBeCloseTo(J.waterMax - J.fire.water, 5);
+  });
+});
+
+describe('大絕：激流穿透', () => {
+  const J = WEAPONS.jet;
+
+  function torrentGame() {
+    const s = openGame('jet', { width: 2400 });
+    const p = placeAt(s, 400, 400);
+    p.ult = 1;
+    step(s, { a: input({ ult: true, aim: 0 }) });
+    return { s, p };
+  }
+
+  const shots = (s: GameState) => s.events.filter((e) => e.type === 'shot').length;
+
+  it('強化期間射速加倍', () => {
+    const normal = openGame('jet');
+    placeAt(normal, 400, 400);
+    run(normal, DT_TICKS(3), { a: input({ fire: true, aim: 0 }) });
+    const { s, p } = torrentGame();
+    p.water = 1e9;
+    run(s, DT_TICKS(3), { a: input({ fire: true, aim: 0 }) });
+    expect(shots(normal)).toBeGreaterThanOrEqual(11); // 每秒 4 發
+    expect(shots(s)).toBeGreaterThanOrEqual(shots(normal) * 2 - 1);
+    expect(shots(s)).toBeLessThanOrEqual(shots(normal) * 2 + 1);
+  });
+
+  it('強化期間每發穿透所有怪物，命中處爆出一圈淨化；爆出的淨化不集氣，但記入淨化統計', () => {
+    const { s, p } = torrentGame();
+    const row = [500, 560, 620].map((x) => {
+      const e = addEnemy(s, 'spitter', x, 400);
+      e.hp = 999;
+      return e;
+    });
+    step(s, { a: input({ fire: true, aim: 0 }) });
+    run(s, DT_TICKS(0.6));
+    for (const e of row) expect(e.hp).toBe(999 - J.fire.damage);
+    expect(s.ground.at(560, 400 + J.ult.burstRadius - 12)).toBe(PURIFIED);
+    expect(p.stats.purified).toBeGreaterThan(20);
+  });
+
+  it('強化期間射出的水彈，淨化都不集氣（避免大絕連鎖）；強化結束後恢復集氣', () => {
+    const { s, p } = torrentGame();
+    run(s, DT_TICKS(1), { a: input({ fire: true, aim: 0.6, mx: 1 }) });
+    expect(p.stats.purified).toBeGreaterThan(100);
+    expect(p.ult).toBe(0);
+    run(s, DT_TICKS(J.ult.duration));
+    expect(p.buff).toBeNull();
+    p.water = J.waterMax;
+    run(s, DT_TICKS(1), { a: input({ fire: true, aim: -0.6, mx: 1 }) });
+    expect(p.ult).toBeGreaterThan(0);
+  });
+
+  it('6 秒後強化結束，穿透恢復成 1 隻', () => {
+    const { s } = torrentGame();
+    run(s, DT_TICKS(J.ult.duration + 0.2));
+    const row = [500, 560, 620].map((x) => {
+      const e = addEnemy(s, 'spitter', x, 400);
+      e.hp = 999;
+      return e;
+    });
+    step(s, { a: input({ fire: true, aim: 0 }) });
+    run(s, DT_TICKS(0.6));
+    expect(row.map((e) => e.hp)).toEqual([999 - J.fire.damage, 999 - J.fire.damage, 999]);
+  });
+
+  it('倒地時強化立刻結束', () => {
+    const { s, p } = torrentGame();
+    expect(p.buff).toMatchObject({ kind: 'torrent' });
+    p.hp = 1;
+    addEnemy(s, 'bug', p.x + 20, p.y);
+    run(s, 3);
+    expect(p.downed).toBe(true);
+    expect(p.buff).toBeNull();
   });
 });
 

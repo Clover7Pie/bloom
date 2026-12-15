@@ -15,7 +15,7 @@ interface Particle {
   max: number;
   size: number;
   color: string;
-  kind: 'drop' | 'speck' | 'petal' | 'puff';
+  kind: 'drop' | 'speck' | 'petal' | 'puff' | 'streak';
   spin?: number;
 }
 
@@ -31,7 +31,7 @@ interface Ring {
 }
 
 /** 用「噴壺水滴」粒子表現攻擊的武器（有自己外觀的武器不在這裡）。 */
-const SPRAY_VISUAL = (w: WeaponId) => w !== 'balloon' && w !== 'hose';
+const SPRAY_VISUAL = (w: WeaponId) => w !== 'balloon' && w !== 'hose' && w !== 'jet';
 
 /** 洪流之類的長條特效。 */
 interface Band {
@@ -69,6 +69,7 @@ export class Renderer {
   private lastEnemyPos = new Map<number, { x: number; y: number; dir: number }>();
   hurtFlash = 0;
   time = 0;
+  private lastView: View | null = null;
   /** 滑鼠在世界座標的位置（畫指向型攻擊的預覽用）；null = 不畫。 */
   aimWorld: { x: number; y: number } | null = null;
 
@@ -269,6 +270,12 @@ export class Renderer {
 
   private ultEffect(weapon: WeaponId, x: number, y: number, angle: number) {
     switch (weapon) {
+      case 'jet':
+        this.rings.push({ x, y, r0: 10, r1: 90, life: 0.45, max: 0.45, color: '#7fe3ff', width: 10 });
+        this.rings.push({ x, y, r0: 90, r1: 20, life: 0.35, max: 0.35, color: '#ffffff', width: 4 });
+        this.burst(x, y, 24, 'speck', 220, '#bff3ff');
+        this.shake = Math.max(this.shake, 6);
+        break;
       case 'hose': {
         const u = WEAPONS.hose.ult;
         this.bands.push({ x, y, angle, len: u.length, width: u.width, life: 0.9, max: 0.9 });
@@ -304,6 +311,16 @@ export class Renderer {
       case 'balloon':
         this.burst(mx, my, 5, 'puff', 60, '#e9f6ff');
         break;
+      case 'jet': {
+        // 高壓水彈：一道很快的水線，畫到被石牆或巢穴擋住的地方
+        const f = WEAPONS.jet.fire;
+        const v = this.lastView;
+        const end = v ? beamEnd(v.ground, v.nests, mx, my, a, f.range) : { x: mx + Math.cos(a) * f.range, y: my + Math.sin(a) * f.range };
+        const life = Math.max(0.03, Math.hypot(end.x - mx, end.y - my) / f.speed);
+        this.particles.push({ x: mx, y: my, vx: Math.cos(a) * f.speed, vy: Math.sin(a) * f.speed, life, max: life, size: 3, color: '#e4f6ff', kind: 'streak' });
+        this.burst(mx, my, 3, 'speck', 80, '#ffffff');
+        break;
+      }
       default:
         break;
     }
@@ -341,6 +358,7 @@ export class Renderer {
 
   render(view: View, dt: number) {
     this.time += dt;
+    this.lastView = view;
     const ctx = this.ctx;
     const g = view.ground;
     if (g !== this.ground) this.attach(view);
@@ -639,6 +657,17 @@ export class Renderer {
     }
 
     ctx.globalAlpha = p.downed ? 0.45 : 1;
+    if (p.buff?.kind === 'torrent') {
+      // 激流穿透：身上一圈脈動的水光
+      const pulse = 1 + Math.sin(this.time * 14) * 0.12;
+      ctx.strokeStyle = 'rgba(127,227,255,0.85)';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, (r + 9) * pulse, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(127,227,255,0.18)';
+      ctx.fill();
+    }
     // 影子
     ctx.fillStyle = 'rgba(0,0,0,0.28)';
     ctx.beginPath();
@@ -716,6 +745,21 @@ export class Renderer {
     ctx.translate(p.x + Math.cos(p.aim) * (r - 2), p.y + Math.sin(p.aim) * (r - 2));
     ctx.rotate(p.aim);
     switch (p.weapon) {
+      case 'jet': {
+        // 高壓水槍：黃色槍身＋長長的灰色槍管
+        ctx.fillStyle = '#f2c230';
+        roundRect(ctx, -6, -6, 14, 12, 3);
+        ctx.fill();
+        ctx.strokeStyle = '#a8801a';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+        ctx.fillStyle = '#8b939a';
+        roundRect(ctx, 7, -2.5, 18, 5, 2);
+        ctx.fill();
+        ctx.fillStyle = '#3b4248';
+        ctx.fillRect(23, -3, 3, 6);
+        break;
+      }
       case 'hose': {
         // 水管：捲起來的綠色管子＋黃銅噴嘴
         ctx.strokeStyle = '#3f8f3a';
@@ -1027,6 +1071,15 @@ export class Renderer {
         ctx.ellipse(0, 0, pt.size, pt.size * 0.5, 0, 0, Math.PI * 2);
         ctx.fill();
         ctx.restore();
+      } else if (pt.kind === 'streak') {
+        ctx.strokeStyle = pt.color;
+        ctx.lineWidth = pt.size;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(pt.x - pt.vx * 0.035, pt.y - pt.vy * 0.035);
+        ctx.lineTo(pt.x, pt.y);
+        ctx.stroke();
+        ctx.lineCap = 'butt';
       } else if (pt.kind === 'drop') {
         // 水滴飛行時有一點拋物線高度
         const t = 1 - f;

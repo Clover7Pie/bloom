@@ -11,6 +11,8 @@ export function fireWeapon(state: GameState, p: Player, input: PlayerInput, dt: 
   switch (p.weapon) {
     case 'balloon':
       return fireBalloon(state, p, input, dt);
+    case 'jet':
+      return fireJet(state, p, input, dt);
     case 'hose':
       if (p.water < minWaterToFire(p.weapon)) return false;
       p.beamAim = nextBeamAim(p.weapon, p.beamAim, input.aim, true);
@@ -29,6 +31,9 @@ export function castUlt(state: GameState, p: Player, input: PlayerInput) {
       break;
     case 'hose':
       riverUlt(state, p, input);
+      break;
+    case 'jet':
+      p.buff = { kind: 'torrent', left: JET.ult.duration };
       break;
     default:
       bloomUlt(state, p);
@@ -194,6 +199,134 @@ function riverUlt(state: GameState, p: Player, input: PlayerInput) {
   }
 }
 
+// ── 高壓水槍 ──
+
+const JET = WEAPONS.jet;
+
+function fireJet(state: GameState, p: Player, input: PlayerInput, dt: number): boolean {
+  const f = JET.fire;
+  if (p.water < f.water) return false;
+  const torrent = p.buff?.kind === 'torrent';
+  const interval = torrent ? f.interval / JET.ult.rateMul : f.interval;
+  p.sprayCooldown -= dt;
+  while (p.sprayCooldown <= 0 && p.water >= f.water) {
+    p.sprayCooldown += interval;
+    p.water -= f.water;
+    const dx = Math.cos(input.aim);
+    const dy = Math.sin(input.aim);
+    const life = f.range / f.speed;
+    state.projectiles.push({
+      id: state.nextId++,
+      kind: 'jet',
+      x: p.x + dx * CONFIG.playerRadius,
+      y: p.y + dy * CONFIG.playerRadius,
+      vx: dx * f.speed,
+      vy: dy * f.speed,
+      life,
+      maxLife: life,
+      owner: p.id,
+      fromUlt: torrent, // 激流穿透期間射出的水彈，淨化不集氣（避免大絕連鎖）
+      falling: false,
+      pierce: torrent ? Number.MAX_SAFE_INTEGER : f.pierce,
+      hits: [],
+      burst: torrent ? JET.ult.burstRadius : 0,
+    });
+    state.events.push({ type: 'shot', by: p.id, weapon: p.weapon, x: p.x, y: p.y, a: input.aim });
+  }
+  return true;
+}
+
+/** 激流穿透期間的爆點（大絕產生的淨化，不集氣）。 */
+function jetBurst(state: GameState, b: Projectile, x: number, y: number) {
+  if (!b.burst) return;
+  purifyBy(state, b.owner, x, y, b.burst, true);
+  state.events.push({ type: 'splash', x, y, r: b.burst });
+}
+
+/**
+ * 高壓水彈：沿途淨化細線，穿透怪物（每隻只打一次），撞牆、打到巢穴或穿透次數用完就消失。
+ * 一格內飛過的線段上，怪物、石牆、巢穴依沿線距離由近到遠結算。
+ * 激流穿透期間射出的水彈 fromUlt = true，淨化全部不集氣。
+ */
+function updateJet(state: GameState, b: Projectile, dt: number): boolean {
+  const f = JET.fire;
+  const x0 = b.x;
+  const y0 = b.y;
+  const move = Math.min(dt, b.life); // 最後一格只飛到射程盡頭，不超過
+  b.x += b.vx * move;
+  b.y += b.vy * move;
+  b.life -= dt;
+  const len = Math.hypot(b.x - x0, b.y - y0);
+  const ux = len > 0 ? (b.x - x0) / len : 0;
+  const uy = len > 0 ? (b.y - y0) / len : 0;
+  const at = (t: number) => ({ x: x0 + ux * t, y: y0 + uy * t });
+
+  // 這段線段上最先碰到的石牆或地圖邊界
+  let wallT = Infinity;
+  const stepLen = state.ground.cellSize / 2;
+  for (let t = stepLen; ; t += stepLen) {
+    const tt = Math.min(t, len); // 每半格取樣一次，最後一次剛好取在線段終點
+    const q = at(tt);
+    if (state.ground.at(q.x, q.y) === BLOCKED) {
+      wallT = Math.max(0, tt - stepLen / 2);
+      break;
+    }
+    if (tt >= len) break;
+  }
+  // 這段線段上最先碰到的巢穴
+  let nestT = Infinity;
+  let nestHit = -1;
+  const R = CONFIG.nestRadius + CONFIG.dropletRadius;
+  state.nests.forEach((n, k) => {
+    if (!n.alive) return;
+    const proj = (n.x - x0) * ux + (n.y - y0) * uy;
+    const perp2 = (n.x - x0) ** 2 + (n.y - y0) ** 2 - proj * proj;
+    if (perp2 > R * R) return;
+    const t = Math.max(0, proj - Math.sqrt(R * R - perp2));
+    if (t <= len && t < nestT) {
+      nestT = t;
+      nestHit = k;
+    }
+  });
+  const stopT = Math.min(wallT, nestT);
+
+  // 線段上可以打到的怪物，依沿線距離排序
+  const hits = (b.hits ??= []);
+  const targets = state.enemies
+    .filter((e) => !hits.includes(e.id) && distToSegment(e.x, e.y, x0, y0, b.x, b.y) <= enemyRadius(e) + CONFIG.dropletRadius)
+    .map((e) => ({ e, t: Math.max(0, Math.min(len, (e.x - x0) * ux + (e.y - y0) * uy)) }))
+    .filter((c) => c.t <= stopT)
+    .sort((a, c) => a.t - c.t);
+  for (const { e, t } of targets) {
+    hits.push(e.id);
+    state.events.push({ type: 'enemyHit', x: e.x, y: e.y });
+    jetBurst(state, b, e.x, e.y);
+    damageEnemy(state, e, f.damage, b.owner);
+    b.pierce = (b.pierce ?? 0) - 1;
+    if (b.pierce < 0) {
+      const q = at(t);
+      purifyLine(state, b.owner, x0, y0, q.x, q.y, f.trailRadius, b.fromUlt);
+      return false;
+    }
+  }
+
+  if (stopT <= len) {
+    const q = at(stopT);
+    purifyLine(state, b.owner, x0, y0, q.x, q.y, f.trailRadius, b.fromUlt);
+    if (nestHit >= 0 && nestT <= wallT) damageNest(state, state.nests[nestHit], f.damage, b.owner);
+    else purifyBy(state, b.owner, q.x, q.y, f.splashRadius * 0.6, b.fromUlt);
+    jetBurst(state, b, q.x, q.y);
+    return false;
+  }
+  purifyLine(state, b.owner, x0, y0, b.x, b.y, f.trailRadius, b.fromUlt);
+  if (b.life <= 0) {
+    purifyBy(state, b.owner, b.x, b.y, f.splashRadius, b.fromUlt);
+    jetBurst(state, b, b.x, b.y);
+    return false;
+  }
+  return true;
+}
+
 // ── 水球投擲器 ──
 
 const BALLOON = WEAPONS.balloon;
@@ -290,7 +423,7 @@ export function updateZones(state: GameState, dt: number) {
 export function updateProjectiles(state: GameState, dt: number) {
   const out: Projectile[] = [];
   for (const b of state.projectiles) {
-    const keep = b.kind === 'balloon' ? updateBalloon(state, b, dt) : updateDrop(state, b, dt);
+    const keep = b.kind === 'balloon' ? updateBalloon(state, b, dt) : b.kind === 'jet' ? updateJet(state, b, dt) : updateDrop(state, b, dt);
     if (keep) out.push(b);
   }
   state.projectiles = out;
@@ -352,6 +485,8 @@ export function minWaterToFire(weapon: WeaponId): number {
       return WEAPONS.balloon.fire.water;
     case 'hose':
       return WEAPONS.hose.fire.waterPerSec / CONFIG.tickRate;
+    case 'jet':
+      return WEAPONS.jet.fire.water;
     default:
       return CONFIG.waterPerDroplet;
   }

@@ -1,5 +1,5 @@
 // 進入點：串起畫面流程、固定頻率的模擬、繪製迴圈與音效。
-import { AudioEngine } from './client/audio';
+import { AudioEngine, hasSprayLoop } from './client/audio';
 import { Hud } from './client/hud';
 import { InputController } from './client/input';
 import { Renderer } from './client/renderer';
@@ -327,7 +327,7 @@ function drawFrame(now: number) {
       hud.render(view, dt);
       if (self?.submerged && !wasSubmerged) audio.submerge();
       wasSubmerged = !!self?.submerged;
-      audio.setSpraying(!!self?.spraying && self.weapon !== 'balloon', self?.weapon);
+      audio.setSpraying(!!self?.spraying && hasSprayLoop(self.weapon), self?.weapon);
       if (!rushShown && view.timeLeft <= CONFIG.finalRushSeconds) {
         rushShown = true;
         hud.banner('最後 30 秒！', '#ffd84a', '衝刺！');

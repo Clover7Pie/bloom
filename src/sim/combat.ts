@@ -103,6 +103,7 @@ export function hurtPlayer(state: GameState, p: Player, amount: number) {
   p.downed = true;
   p.submerged = false;
   p.spraying = false;
+  p.buff = null; // 自身強化在倒地時結束
   p.respawnTimer = CONFIG.respawnTime;
   p.stats.downs++;
   state.events.push({ type: 'playerDown', id: p.id, x: p.x, y: p.y });

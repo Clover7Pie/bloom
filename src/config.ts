@@ -195,6 +195,21 @@ export const WEAPONS = {
     speedMul: 1,
     castRange: 0,
     ultArea: 0,
+    fire: {
+      interval: 0.25, // 每秒 4 發
+      range: 320,
+      speed: 950,
+      damage: 22,
+      pierce: 1, // 可以穿透幾隻怪（打中第 pierce + 1 隻後消失）
+      water: 3.2, // 每發耗水
+      trailRadius: 12, // 飛行路徑的淨化半徑（細線；起始 9，依吞吐量測試調大）
+      splashRadius: 44, // 落地的淨化半徑（起始 24，依吞吐量測試調大）
+    },
+    ult: {
+      duration: 6,
+      rateMul: 2, // 射速倍率
+      burstRadius: 60, // 命中處爆出的淨化半徑
+    },
   },
   spritzer: {
     name: '連發噴瓶',

@@ -234,6 +234,7 @@ export class ClientSession implements GameSession {
           submerged: sp.sub,
           spraying: sp.spr,
           downed: sp.down,
+          buff: sp.bf ? { kind: sp.bf, left: sp.bl } : null,
           respawnTimer: sp.rt,
         };
       });

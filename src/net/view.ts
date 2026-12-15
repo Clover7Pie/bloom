@@ -2,7 +2,7 @@
 import type { WeaponId } from '../config';
 import type { Ground } from '../sim/ground';
 import type { MapDef } from '../sim/map';
-import type { EnemyKind, GameEvent, MatchResult, PlayerInput, PlayerSlot, ZoneKind } from '../sim/types';
+import type { Buff, EnemyKind, GameEvent, MatchResult, PlayerInput, PlayerSlot, ZoneKind } from '../sim/types';
 
 export interface ViewPlayer extends PlayerSlot {
   x: number;
@@ -15,6 +15,7 @@ export interface ViewPlayer extends PlayerSlot {
   submerged: boolean;
   spraying: boolean;
   downed: boolean;
+  buff: Buff | null;
   respawnTimer: number;
 }
 

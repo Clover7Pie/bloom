@@ -65,6 +65,11 @@ const MENU_SONG: Song = {
   arpOctave: 12,
 };
 
+/** 按住攻擊時有持續水聲的武器（單發武器改用射擊音效）。 */
+export function hasSprayLoop(weapon: WeaponId): boolean {
+  return weapon !== 'balloon' && weapon !== 'jet';
+}
+
 export class AudioEngine {
   private ctx: AudioContext | null = null;
   private master!: GainNode;
@@ -341,6 +346,12 @@ export class AudioEngine {
   /** 各武器的大絕音效。 */
   private ult(weapon: WeaponId, t: number, v: number) {
     switch (weapon) {
+      case 'jet':
+        // 加壓：快速往上衝的音＋嘶嘶聲
+        this.tone(220, t, 0.45, 'sawtooth', 0.1 * v, this.sfxBus, 0.01, 1400);
+        this.noiseHit(t, 0.5, 0.2 * v, 'highpass', 1500, this.sfxBus, 0.8, 6000);
+        [72, 79, 84].forEach((m, i) => this.tone(midiHz(m), t + 0.3 + i * 0.06, 0.3, 'square', 0.06 * v, this.sfxBus));
+        break;
       case 'hose':
         // 洪流：由低到高衝出去的水聲＋上行音階
         this.noiseHit(t, 1.0, 0.32 * v, 'bandpass', 250, this.sfxBus, 0.9, 3200);
@@ -361,6 +372,11 @@ export class AudioEngine {
   /** 單發武器的射擊音效。 */
   private shot(weapon: WeaponId, t: number, v: number) {
     switch (weapon) {
+      case 'jet':
+        // 「咻」的高壓水聲
+        this.noiseHit(t, 0.07, 0.12 * v, 'highpass', 3000, this.sfxBus);
+        this.tone(1300, t, 0.06, 'square', 0.04 * v, this.sfxBus, 0.002, 700);
+        break;
       case 'balloon':
         // 「啵」的投擲聲
         this.tone(220, t, 0.14, 'sine', 0.22 * v, this.sfxBus, 0.003, 90);

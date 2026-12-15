@@ -207,6 +207,24 @@ describe('水柱角度在沒水時的同步', () => {
   });
 });
 
+describe('自身強化的同步', () => {
+  it('客戶端看得到其他玩家身上的強化效果和剩餘時間', () => {
+    const { net, host, clients } = setup(['小明']);
+    host.pickWeapon('jet');
+    net.flush();
+    host.start();
+    net.flush();
+    host.game!.players[0].ult = 1;
+    host.tick({ ...IDLE_INPUT, ult: true });
+    net.flush();
+    for (let i = 0; i < 3; i++) tickAll(net, host, clients);
+    const remote = clients[0].view(0)!.players.find((p) => p.id === 'h')!;
+    expect(remote.buff?.kind).toBe('torrent');
+    expect(remote.buff!.left).toBeGreaterThan(5);
+    expect(remote.buff!.left).toBeLessThanOrEqual(6);
+  });
+});
+
 describe('對局同步', () => {
   it('房主開始後，所有客戶端進入對局，初始地面與房主一致', () => {
     const { net, host, clients } = setup(['小明']);

@@ -41,6 +41,7 @@ export interface Player extends PlayerSlot {
   submerged: boolean;
   spraying: boolean;
   downed: boolean;
+  buff: Buff | null;
   respawnTimer: number;
   sprayCooldown: number;
   sinceHurt: number;
@@ -84,7 +85,7 @@ export interface Nest {
  * 彈體。drop = 噴壺的水滴；balloon = 拋物線水球（地面位置直線移動，落地才結算）。
  * falling = 從空中直直落下（豪雨），fromUlt = 大絕產生的，淨化不集氣。
  */
-export type ProjectileKind = 'drop' | 'balloon';
+export type ProjectileKind = 'drop' | 'balloon' | 'jet';
 
 export interface Projectile {
   id: number;
@@ -98,6 +99,17 @@ export interface Projectile {
   owner: string;
   fromUlt: boolean;
   falling: boolean;
+  pierce?: number; // 高壓水彈：還能穿透幾隻怪
+  hits?: number[]; // 高壓水彈：已經打過的怪物（不重複打）
+  burst?: number; // 高壓水彈：命中處爆出的淨化半徑（大絕強化期間），0 = 沒有
+}
+
+/** 自身強化：跟著玩家走，時間到或倒地就結束。 */
+export type BuffKind = 'torrent';
+
+export interface Buff {
+  kind: BuffKind;
+  left: number; // 剩餘秒數
 }
 
 /** 場地效果：放在地上、持續一段時間的東西。擁有者倒地或離開後照常進行到結束。 */

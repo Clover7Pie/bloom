@@ -192,6 +192,7 @@ export class Hud {
     }
     this.centerText(ready ? 'E' : `${Math.floor(self.ult * 100)}%`, ux, uy + (ready ? 8 : 5), ready ? 22 : 13, '#ffffff');
     if (ready) this.centerText(`${weapon.ultName}！`, ux, y - 12, 13, '#c8ff9a');
+    else if (self.buff) this.centerText(`${weapon.ultName} ${self.buff.left.toFixed(1)} 秒`, ux, y - 12, 13, '#7fe3ff');
   }
 
   private drawTeam(view: View) {

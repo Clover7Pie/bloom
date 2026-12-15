@@ -87,6 +87,7 @@ function newPlayer(slot: PlayerSlot, at: { x: number; y: number }): Player {
     submerged: false,
     spraying: false,
     downed: false,
+    buff: null,
     respawnTimer: 0,
     sprayCooldown: 0,
     sinceHurt: 999,
@@ -348,6 +349,7 @@ function updatePlayer(state: GameState, p: Player, input: PlayerInput, dt: numbe
 
   if (p.downed) {
     p.spraying = false;
+    p.buff = null;
     p.beamAim = input.aim; // 沒在噴，水柱方向直接跟著瞄準
     p.respawnTimer -= dt;
     if (p.respawnTimer > 0) return;
@@ -362,6 +364,10 @@ function updatePlayer(state: GameState, p: Player, input: PlayerInput, dt: numbe
     return;
   }
 
+  if (p.buff) {
+    p.buff.left -= dt;
+    if (p.buff.left <= 1e-9) p.buff = null;
+  }
   p.sinceHurt += dt;
   if (p.sinceHurt >= CONFIG.regenDelay) p.hp = Math.min(CONFIG.maxHp, p.hp + CONFIG.regenPerSec * dt);
 
