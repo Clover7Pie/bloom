@@ -1,0 +1,267 @@
+// 客戶端會話：送輸入給房主、接收快照；自己的角色用預測，其他角色用內插。
+import { CONFIG } from '../config';
+import type { Ground } from '../sim/ground';
+import { movePlayer, type Circle, type Mover } from '../sim/movement';
+import { createGame } from '../sim/sim';
+import type { GameEvent, GameState, MatchResult, PlayerInput, PlayerSlot } from '../sim/types';
+import { applyCellDiff, type HostMsg, type Snapshot } from './protocol';
+import type { Link } from './transport';
+import type { CloseReason, GameSession, SessionPhase, View, ViewPlayer } from './view';
+
+const TICK_MS = 1000 / CONFIG.tickRate;
+const BUFFER_MAX = 12;
+const SMOOTH_PER_MS = 0.012; // 預測修正的平滑速度
+
+interface Buffered {
+  recv: number;
+  snap: Snapshot;
+}
+
+export class ClientSession implements GameSession {
+  readonly role = 'client';
+  phase: SessionPhase = 'connecting';
+  lobby: PlayerSlot[] = [];
+  selfId: string | null = null;
+  result: MatchResult | null = null;
+  closedReason: CloseReason | null = null;
+  onChange: (() => void) | null = null;
+  /** 每收到一個快照就呼叫（除錯與測試用）。 */
+  onSnapshot: ((s: Snapshot) => void) | null = null;
+
+  private mirror: GameState | null = null; // 開局時建立的本地副本（地圖、巢穴、名單）
+  private buffer: Buffered[] = [];
+  private clockOffset: number | null = null;
+  private seq = 0;
+  private pending: PlayerInput[] = [];
+  private pred: Mover = { x: 0, y: 0, submerged: false, downed: false };
+  private lastInput: PlayerInput | null = null;
+  private smoothX = 0;
+  private smoothY = 0;
+  private lastViewAt: number | null = null;
+  private events: GameEvent[] = [];
+  private cells: number[] = [];
+
+  constructor(
+    private link: Link,
+    name: string,
+    private clock: () => number = () => performance.now(),
+  ) {
+    link.onMessage((m) => this.receive(m as HostMsg));
+    link.onClose(() => this.closed(this.closedReason ?? 'host-left'));
+    link.send({ t: 'hello', name });
+  }
+
+  get ground(): Ground | null {
+    return this.mirror?.ground ?? null;
+  }
+
+  private closed(reason: CloseReason) {
+    if (this.phase === 'closed') return;
+    this.phase = 'closed';
+    this.closedReason = reason;
+    this.onChange?.();
+  }
+
+  private receive(msg: HostMsg) {
+    switch (msg.t) {
+      case 'welcome':
+        this.selfId = msg.you;
+        break;
+      case 'reject':
+        this.closedReason = msg.reason;
+        this.closed(msg.reason);
+        this.link.close();
+        break;
+      case 'lobby':
+        this.lobby = msg.players;
+        if (this.phase === 'connecting' || (this.phase === 'results' && msg.open)) this.phase = 'lobby';
+        this.onChange?.();
+        break;
+      case 'start':
+        this.begin(msg.seed, msg.players);
+        break;
+      case 'snap':
+        this.applySnapshot(msg.s);
+        break;
+      case 'end':
+        this.result = msg.result;
+        this.phase = 'results';
+        this.onChange?.();
+        break;
+    }
+  }
+
+  private begin(seed: number, players: PlayerSlot[]) {
+    this.mirror = createGame({ players, seed });
+    this.lobby = players;
+    this.buffer = [];
+    this.clockOffset = null;
+    this.pending = [];
+    this.events = [];
+    this.cells = [];
+    this.result = null;
+    const self = this.mirror.players.find((p) => p.id === this.selfId);
+    this.pred = { x: self?.x ?? 0, y: self?.y ?? 0, submerged: false, downed: false };
+    this.smoothX = this.smoothY = 0;
+    this.phase = 'playing';
+    this.onChange?.();
+  }
+
+  private applySnapshot(s: Snapshot) {
+    const mirror = this.mirror;
+    if (!mirror) return;
+    const now = this.clock();
+    applyCellDiff(mirror.ground, s.g);
+    for (const c of mirror.ground.drainChanges()) this.cells.push(c);
+    for (const e of s.ev) this.events.push(e);
+    for (const n of s.nests) {
+      const local = mirror.nests.find((x) => x.id === n.id);
+      if (local) {
+        local.hp = n.hp;
+        local.alive = n.alive;
+      }
+    }
+
+    const sample = now - s.tick * TICK_MS;
+    this.clockOffset = this.clockOffset === null ? sample : Math.min(sample, this.clockOffset * 0.95 + sample * 0.05);
+    this.buffer.push({ recv: now, snap: s });
+    if (this.buffer.length > BUFFER_MAX) this.buffer.shift();
+
+    this.reconcile(s);
+    this.onSnapshot?.(s);
+  }
+
+  private solids(): Circle[] {
+    return (this.mirror?.nests ?? []).filter((n) => n.alive).map((n) => ({ x: n.x, y: n.y, r: CONFIG.nestRadius }));
+  }
+
+  /** 以房主的位置為準，重播房主還沒處理的輸入。 */
+  private reconcile(s: Snapshot) {
+    const me = s.players.find((p) => p.id === this.selfId);
+    if (!me || !this.mirror) return;
+    const beforeX = this.pred.x;
+    const beforeY = this.pred.y;
+    this.pending = this.pending.filter((i) => i.seq > me.seq);
+    this.pred = { x: me.x, y: me.y, submerged: me.sub, downed: me.down };
+    const solids = this.solids();
+    for (const input of this.pending) movePlayer(this.pred, input, this.mirror.ground, this.mirror.map, solids, 1 / CONFIG.tickRate);
+    // 把修正量記成視覺偏移，之後慢慢歸零，避免角色瞬移
+    this.smoothX += beforeX - this.pred.x;
+    this.smoothY += beforeY - this.pred.y;
+    if (Math.hypot(this.smoothX, this.smoothY) > 120) this.smoothX = this.smoothY = 0;
+  }
+
+  tick(input: PlayerInput) {
+    if (this.phase !== 'playing' || !this.mirror) return;
+    const i = { ...input, seq: ++this.seq };
+    this.lastInput = i;
+    this.link.send({ t: 'input', i });
+    this.pending.push(i);
+    movePlayer(this.pred, i, this.mirror.ground, this.mirror.map, this.solids(), 1 / CONFIG.tickRate);
+  }
+
+  view(nowMs: number): View | null {
+    const mirror = this.mirror;
+    if (!mirror || !this.selfId) return null;
+    const latest = this.buffer.at(-1)?.snap;
+
+    // 預測修正的平滑
+    if (this.lastViewAt !== null) {
+      const k = Math.exp(-Math.max(0, nowMs - this.lastViewAt) * SMOOTH_PER_MS);
+      this.smoothX *= k;
+      this.smoothY *= k;
+    }
+    this.lastViewAt = nowMs;
+
+    const slotOf = (id: string) => mirror.players.find((p) => p.id === id) ?? this.lobby.find((p) => p.id === id);
+    let players: ViewPlayer[];
+    if (!latest) {
+      players = mirror.players.map((p) => ({ ...p }));
+    } else {
+      const lerp = this.interpolator(nowMs);
+      players = latest.players.map((sp) => {
+        const slot = slotOf(sp.id) ?? { id: sp.id, name: '?', color: 0 };
+        const pos = lerp('p', sp.id, sp.x, sp.y);
+        return {
+          id: sp.id,
+          name: slot.name,
+          color: slot.color,
+          x: pos.x,
+          y: pos.y,
+          aim: sp.aim,
+          hp: sp.hp,
+          water: sp.water,
+          ult: sp.ult,
+          submerged: sp.sub,
+          spraying: sp.spr,
+          downed: sp.down,
+          respawnTimer: sp.rt,
+        };
+      });
+    }
+
+    const me = players.find((p) => p.id === this.selfId);
+    if (me) {
+      me.x = this.pred.x + this.smoothX;
+      me.y = this.pred.y + this.smoothY;
+      me.submerged = this.pred.submerged;
+      if (this.lastInput) {
+        me.aim = this.lastInput.aim;
+        me.spraying = this.lastInput.fire && !me.submerged && !me.downed && me.water >= CONFIG.waterPerDroplet;
+      }
+    }
+
+    const lerp = this.interpolator(nowMs);
+    return {
+      map: mirror.map,
+      ground: mirror.ground,
+      selfId: this.selfId,
+      players,
+      enemies: (latest?.enemies ?? []).map((e) => ({ id: e.id, kind: e.k, hp: e.hp, ...lerp('e', e.id, e.x, e.y) })),
+      nests: mirror.nests.map((n) => ({ id: n.id, x: n.x, y: n.y, hp: n.hp, maxHp: n.maxHp, alive: n.alive })),
+      spores: (latest?.spores ?? []).map((s) => ({ id: s.id, ...lerp('s', s.id, s.x, s.y) })),
+      timeLeft: latest?.timeLeft ?? mirror.timeLeft,
+    };
+  }
+
+  /** 回傳一個函式：給實體 id 與最新位置，算出內插延遲後的位置。 */
+  private interpolator(nowMs: number) {
+    const buf = this.buffer;
+    if (buf.length < 2 || this.clockOffset === null) return (_k: string, _id: string | number, x: number, y: number) => ({ x, y });
+    const renderTick = (nowMs - CONFIG.interpDelayMs - this.clockOffset) / TICK_MS;
+    let a = buf[0].snap;
+    let b = buf[0].snap;
+    for (let i = 0; i < buf.length - 1; i++) {
+      if (buf[i].snap.tick <= renderTick && buf[i + 1].snap.tick >= renderTick) {
+        a = buf[i].snap;
+        b = buf[i + 1].snap;
+        break;
+      }
+      if (buf[i + 1].snap.tick < renderTick) a = b = buf[i + 1].snap;
+    }
+    const span = b.tick - a.tick;
+    const t = span > 0 ? Math.max(0, Math.min(1, (renderTick - a.tick) / span)) : 0;
+    const find = (s: Snapshot, kind: string, id: string | number) =>
+      kind === 'p' ? s.players.find((p) => p.id === id) : kind === 'e' ? s.enemies.find((e) => e.id === id) : s.spores.find((x) => x.id === id);
+    return (kind: string, id: string | number, x: number, y: number) => {
+      const pa = find(a, kind, id);
+      const pb = find(b, kind, id);
+      if (!pa || !pb) return { x, y };
+      return { x: pa.x + (pb.x - pa.x) * t, y: pa.y + (pb.y - pa.y) * t };
+    };
+  }
+
+  takeChangedCells(): number[] {
+    return this.cells.splice(0);
+  }
+
+  drainEvents(): GameEvent[] {
+    return this.events.splice(0);
+  }
+
+  close() {
+    this.closedReason = this.closedReason ?? 'host-left';
+    this.phase = 'closed';
+    this.link.close();
+  }
+}

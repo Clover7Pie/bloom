@@ -1,0 +1,225 @@
+// 房主會話：管理大廳、跑權威模擬、送快照給所有客戶端。
+import { CONFIG } from '../config';
+import { createGame, step } from '../sim/sim';
+import { IDLE_INPUT, type GameEvent, type GameState, type MatchResult, type PlayerInput, type PlayerSlot } from '../sim/types';
+import { encodeCellDiff, round1, sanitizeInput, type HostMsg, type Snapshot } from './protocol';
+import type { HostEndpoint, Link } from './transport';
+import type { GameSession, SessionPhase, View } from './view';
+
+const HOST_ID = 'h';
+const INPUT_QUEUE_MAX = 8;
+
+interface Remote {
+  link: Link;
+  id: string | null; // 收到 hello 之前是 null
+  queue: PlayerInput[];
+  last: PlayerInput;
+}
+
+export class HostSession implements GameSession {
+  readonly role = 'host';
+  phase: SessionPhase = 'lobby';
+  lobby: PlayerSlot[];
+  readonly selfId = HOST_ID;
+  result: MatchResult | null = null;
+  readonly closedReason = null;
+  game: GameState | null = null;
+  onChange: (() => void) | null = null;
+
+  private remotes: Remote[] = [];
+  private nextClient = 1;
+  private hostTicks = 0;
+  private netEvents: GameEvent[] = [];
+  private netCells = new Set<number>();
+  private localEvents: GameEvent[] = [];
+  private localCells: number[] = [];
+
+  constructor(
+    private endpoint: HostEndpoint,
+    hostName: string,
+    private opts: { seed?: number } = {},
+  ) {
+    this.lobby = [{ id: HOST_ID, name: hostName, color: 0 }];
+    endpoint.onLink((link) => this.accept(link));
+  }
+
+  private accept(link: Link) {
+    const remote: Remote = { link, id: null, queue: [], last: IDLE_INPUT };
+    this.remotes.push(remote);
+    link.onMessage((m) => this.receive(remote, m));
+    link.onClose(() => this.drop(remote));
+  }
+
+  /** 客戶端的訊息不可信：先檢查格式再使用。 */
+  private receive(r: Remote, raw: unknown) {
+    if (!raw || typeof raw !== 'object') return;
+    const msg = raw as { t?: unknown; name?: unknown; i?: unknown };
+    if (msg.t === 'hello') {
+      if (r.id) return;
+      if (this.phase !== 'lobby') return this.reject(r, 'in-game');
+      if (this.lobby.length >= CONFIG.maxPlayers) return this.reject(r, 'full');
+      r.id = `c${this.nextClient++}`;
+      const used = new Set(this.lobby.map((p) => p.color));
+      const color = [0, 1, 2, 3].find((c) => !used.has(c)) ?? 0;
+      const name = typeof msg.name === 'string' ? msg.name.trim().slice(0, 12) : '';
+      this.lobby.push({ id: r.id, name: name || '園丁', color });
+      this.sendTo(r, { t: 'welcome', you: r.id });
+      this.broadcastLobby();
+    } else if (msg.t === 'input' && r.id && this.phase === 'playing') {
+      const input = sanitizeInput(msg.i);
+      if (!input) return;
+      r.queue.push(input);
+      if (r.queue.length > INPUT_QUEUE_MAX) r.queue.shift();
+    }
+  }
+
+  private reject(r: Remote, reason: 'full' | 'in-game') {
+    this.sendTo(r, { t: 'reject', reason });
+    this.remotes = this.remotes.filter((x) => x !== r);
+    // 稍等再關，讓拒絕訊息有時間送達（客戶端收到後也會自己關閉）
+    setTimeout(() => r.link.close(), 1000);
+  }
+
+  private drop(r: Remote) {
+    if (!this.remotes.includes(r)) return;
+    this.remotes = this.remotes.filter((x) => x !== r);
+    if (!r.id) return;
+    this.lobby = this.lobby.filter((p) => p.id !== r.id);
+    if (this.game) this.game.players = this.game.players.filter((p) => p.id !== r.id);
+    this.broadcastLobby();
+  }
+
+  private sendTo(r: Remote, msg: HostMsg) {
+    r.link.send(msg);
+  }
+
+  private broadcast(msg: HostMsg) {
+    for (const r of this.remotes) if (r.id) r.link.send(msg);
+  }
+
+  private broadcastLobby() {
+    this.broadcast({ t: 'lobby', players: this.lobby, open: this.phase === 'lobby' });
+    this.onChange?.();
+  }
+
+  start() {
+    if (this.phase !== 'lobby') return;
+    const seed = this.opts.seed ?? Math.floor(Math.random() * 2 ** 31);
+    this.game = createGame({ players: this.lobby, seed });
+    this.result = null;
+    this.hostTicks = 0;
+    this.netEvents = [];
+    this.netCells.clear();
+    this.localEvents = [];
+    this.localCells = [];
+    for (const r of this.remotes) {
+      r.queue = [];
+      r.last = IDLE_INPUT;
+    }
+    this.phase = 'playing';
+    this.broadcast({ t: 'start', seed, players: this.lobby });
+    this.onChange?.();
+  }
+
+  backToLobby() {
+    if (this.phase !== 'results') return;
+    this.phase = 'lobby';
+    this.game = null;
+    this.broadcastLobby();
+  }
+
+  /** 推進一格模擬。localInput 是房主自己的輸入。 */
+  tick(localInput: PlayerInput) {
+    const game = this.game;
+    if (this.phase !== 'playing' || !game) return;
+
+    const inputs: Record<string, PlayerInput> = { [HOST_ID]: localInput };
+    for (const r of this.remotes) {
+      if (!r.id) continue;
+      const next = r.queue.shift();
+      if (next) r.last = next;
+      else r.last = { ...r.last, ult: false }; // 沒收到就沿用上一個，但大絕不重複按
+      inputs[r.id] = next ?? r.last;
+    }
+    step(game, inputs);
+    this.hostTicks++;
+
+    const events = game.events.splice(0);
+    this.localEvents.push(...events);
+    this.netEvents.push(...events);
+    const cells = game.ground.drainChanges();
+    this.localCells.push(...cells);
+    for (const c of cells) this.netCells.add(c);
+
+    const ended = game.phase === 'ended';
+    const due =
+      Math.floor(((this.hostTicks + 1) * CONFIG.snapshotRate) / CONFIG.tickRate) >
+      Math.floor((this.hostTicks * CONFIG.snapshotRate) / CONFIG.tickRate);
+    if (due || ended) this.broadcast({ t: 'snap', s: this.snapshot(game) });
+
+    if (ended) {
+      this.result = game.result;
+      this.phase = 'results';
+      this.broadcast({ t: 'end', result: game.result! });
+      this.onChange?.();
+    }
+  }
+
+  private snapshot(game: GameState): Snapshot {
+    const g = encodeCellDiff(game.ground, [...this.netCells]);
+    this.netCells.clear();
+    const ev = this.netEvents;
+    this.netEvents = [];
+    return {
+      tick: game.tick,
+      timeLeft: round1(game.timeLeft),
+      players: game.players.map((p) => ({
+        id: p.id,
+        x: p.x,
+        y: p.y,
+        aim: Math.round(p.aim * 100) / 100,
+        hp: Math.round(p.hp),
+        water: Math.round(p.water),
+        ult: Math.round(p.ult * 100) / 100,
+        sub: p.submerged,
+        spr: p.spraying,
+        down: p.downed,
+        rt: round1(p.respawnTimer),
+        seq: p.lastSeq,
+      })),
+      enemies: game.enemies.map((e) => ({ id: e.id, k: e.kind, x: round1(e.x), y: round1(e.y), hp: Math.round(e.hp) })),
+      nests: game.nests.map((n) => ({ id: n.id, hp: Math.round(n.hp), alive: n.alive })),
+      spores: game.spores.map((s) => ({ id: s.id, x: round1(s.x), y: round1(s.y) })),
+      g,
+      ev,
+    };
+  }
+
+  view(): View | null {
+    const game = this.game;
+    if (!game) return null;
+    return {
+      map: game.map,
+      ground: game.ground,
+      selfId: HOST_ID,
+      players: game.players.map((p) => ({ ...p })),
+      enemies: game.enemies.map((e) => ({ id: e.id, kind: e.kind, x: e.x, y: e.y, hp: e.hp })),
+      nests: game.nests.map((n) => ({ id: n.id, x: n.x, y: n.y, hp: n.hp, maxHp: n.maxHp, alive: n.alive })),
+      spores: game.spores.map((s) => ({ id: s.id, x: s.x, y: s.y })),
+      timeLeft: game.timeLeft,
+    };
+  }
+
+  takeChangedCells(): number[] {
+    return this.localCells.splice(0);
+  }
+
+  drainEvents(): GameEvent[] {
+    return this.localEvents.splice(0);
+  }
+
+  close() {
+    this.phase = 'closed';
+    this.endpoint.close();
+  }
+}

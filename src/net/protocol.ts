@@ -1,0 +1,158 @@
+// 房主與客戶端之間的訊息格式。PeerJS 用 JSON 序列化傳送。
+import { CONFIG } from '../config';
+import { PURIFIED, type Ground } from '../sim/ground';
+import type { EnemyKind, GameEvent, MatchResult, PlayerInput, PlayerSlot } from '../sim/types';
+
+// ── 地面變化 ──
+
+/** p = 變成淨化地的格子，w = 變回枯土的格子；兩者都是排序後的差值編碼。 */
+export interface CellDiff {
+  p: number[];
+  w: number[];
+}
+
+function deltaEncode(sorted: number[]): number[] {
+  const out: number[] = [];
+  let prev = 0;
+  for (const v of sorted) {
+    out.push(v - prev);
+    prev = v;
+  }
+  return out;
+}
+
+function deltaDecode(deltas: number[]): number[] {
+  const out: number[] = [];
+  let acc = 0;
+  for (const d of deltas) {
+    acc += d;
+    out.push(acc);
+  }
+  return out;
+}
+
+/** 依目前地面狀態，把有變化的格子編碼成要傳出去的資料。 */
+export function encodeCellDiff(ground: Ground, changed: number[]): CellDiff {
+  const p: number[] = [];
+  const w: number[] = [];
+  for (const i of changed) (ground.cells[i] === PURIFIED ? p : w).push(i);
+  p.sort((a, b) => a - b);
+  w.sort((a, b) => a - b);
+  return { p: deltaEncode(p), w: deltaEncode(w) };
+}
+
+export function applyCellDiff(ground: Ground, diff: CellDiff): void {
+  for (const i of deltaDecode(diff.p)) ground.setIndex(i, PURIFIED);
+  for (const i of deltaDecode(diff.w)) ground.setIndex(i, 0);
+}
+
+// ── 房號 ──
+
+const ROOM_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+
+export function makeRoomCode(): string {
+  const bytes = new Uint8Array(6);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => ROOM_ALPHABET[b % ROOM_ALPHABET.length]).join('');
+}
+
+export function roomPeerId(code: string): string {
+  return CONFIG.roomPrefix + code;
+}
+
+/** 從使用者輸入（房號、完整 ID 或分享網址）取出 6 碼房號；無效時回傳 null。 */
+export function parseRoomInput(raw: string): string | null {
+  let text = raw.trim();
+  const fromUrl = /[?&]room=([^&#\s]+)/i.exec(text);
+  if (fromUrl) {
+    try {
+      text = decodeURIComponent(fromUrl[1]);
+    } catch {
+      return null;
+    }
+  }
+  text = text.toUpperCase();
+  const prefix = CONFIG.roomPrefix.toUpperCase();
+  if (text.startsWith(prefix)) text = text.slice(prefix.length);
+  return /^[A-HJKMNP-Z2-9]{6}$/.test(text) ? text : null;
+}
+
+// ── 訊息 ──
+
+export interface PlayerSnap {
+  id: string;
+  x: number;
+  y: number;
+  aim: number;
+  hp: number;
+  water: number;
+  ult: number;
+  sub: boolean;
+  spr: boolean;
+  down: boolean;
+  rt: number; // 復活倒數
+  seq: number; // 房主已處理到的輸入序號
+}
+
+export interface EnemySnap {
+  id: number;
+  k: EnemyKind;
+  x: number;
+  y: number;
+  hp: number;
+}
+
+export interface NestSnap {
+  id: number;
+  hp: number;
+  alive: boolean;
+}
+
+export interface SporeSnap {
+  id: number;
+  x: number;
+  y: number;
+}
+
+export interface Snapshot {
+  tick: number;
+  timeLeft: number;
+  players: PlayerSnap[];
+  enemies: EnemySnap[];
+  nests: NestSnap[];
+  spores: SporeSnap[];
+  g: CellDiff;
+  ev: GameEvent[];
+}
+
+export type RejectReason = 'full' | 'in-game';
+
+export type ClientMsg = { t: 'hello'; name: string } | { t: 'input'; i: PlayerInput };
+
+export type HostMsg =
+  | { t: 'welcome'; you: string }
+  | { t: 'reject'; reason: RejectReason }
+  | { t: 'lobby'; players: PlayerSlot[]; open: boolean } // open = 房主在大廳（可以準備下一場）
+  | { t: 'start'; seed: number; players: PlayerSlot[] }
+  | { t: 'snap'; s: Snapshot }
+  | { t: 'end'; result: MatchResult };
+
+export const round1 = (v: number) => Math.round(v * 10) / 10;
+
+const finite = (v: unknown, fallback = 0) => (typeof v === 'number' && Number.isFinite(v) ? v : fallback);
+const clamp1 = (v: number) => Math.max(-1, Math.min(1, v));
+
+/** 把客戶端送來（不可信）的輸入整理成合法的 PlayerInput；格式不對回傳 null。 */
+export function sanitizeInput(raw: unknown): PlayerInput | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  return {
+    seq: Math.max(0, Math.floor(finite(r.seq))),
+    mx: clamp1(finite(r.mx)),
+    my: clamp1(finite(r.my)),
+    aim: finite(r.aim),
+    fire: r.fire === true,
+    sub: r.sub === true,
+    ult: r.ult === true,
+  };
+}

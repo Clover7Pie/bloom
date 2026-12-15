@@ -1,0 +1,338 @@
+// 畫面上的 HUD：計時、淨化率、自己的狀態、隊伍、小地圖、提示橫幅。
+import { CONFIG } from '../config';
+import type { View } from '../net/view';
+import { BLOCKED, PURIFIED } from '../sim/ground';
+import { PALETTE, PLAYER_COLORS } from './art';
+import { roundRect, type Renderer } from './renderer';
+
+const FONT = '"Noto Sans TC", "Microsoft JhengHei", "PingFang TC", sans-serif';
+
+interface Banner {
+  text: string;
+  sub?: string;
+  life: number;
+  max: number;
+  color: string;
+}
+
+export class Hud {
+  private mini: HTMLCanvasElement | null = null;
+  private miniData: ImageData | null = null;
+  private miniAt = -1;
+  private banners: Banner[] = [];
+  private elapsed = 0;
+  private dryTip = 0;
+
+  constructor(private r: Renderer) {}
+
+  reset() {
+    this.mini = null;
+    this.banners = [];
+    this.elapsed = 0;
+    this.dryTip = 0;
+  }
+
+  banner(text: string, color = '#ffffff', sub?: string, life = 2.2) {
+    this.banners = this.banners.filter((b) => b.text !== text);
+    this.banners.push({ text, sub, life, max: life, color });
+  }
+
+  /** 想噴但沒水時呼叫，顯示補水提示。 */
+  noteDry() {
+    this.dryTip = 2.5;
+  }
+
+  render(view: View, dt: number) {
+    this.elapsed += dt;
+    const ctx = this.r.ctx;
+    const W = this.r.width;
+    const H = this.r.height;
+    const dpr = this.r.canvas.width / W;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    // 受傷紅框
+    if (this.r.hurtFlash > 0) {
+      const g = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.35, W / 2, H / 2, Math.max(W, H) * 0.7);
+      g.addColorStop(0, 'rgba(255,0,0,0)');
+      g.addColorStop(1, `rgba(220,30,30,${0.45 * this.r.hurtFlash})`);
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, W, H);
+    }
+
+    this.drawTopBar(view, W);
+    this.drawSelf(view, H);
+    this.drawTeam(view);
+    this.drawMinimap(view, W);
+    this.drawBanners(W, H, dt);
+
+    const self = view.players.find((p) => p.id === view.selfId);
+    if (self?.downed) {
+      ctx.fillStyle = 'rgba(20,10,5,0.35)';
+      ctx.fillRect(0, 0, W, H);
+      this.centerText(`倒地了！${Math.ceil(self.respawnTimer)} 秒後在出生點復活`, W / 2, H / 2 + 60, 26, '#ffffff');
+    }
+    if (this.elapsed < 9) {
+      ctx.globalAlpha = Math.min(1, (9 - this.elapsed) / 1.5);
+      this.pill('WASD 移動　左鍵 噴灑　Shift 潛入草叢（補水・隱身）　E 生命綻放', W / 2, H - 120, 15);
+      ctx.globalAlpha = 1;
+    }
+    if (this.dryTip > 0) {
+      this.dryTip -= dt;
+      ctx.globalAlpha = Math.min(1, this.dryTip);
+      this.pill('生命水用完了！站到草地上按住 Shift 潛入補水', W / 2, H - 160, 16, '#bfe9ff');
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  private drawTopBar(view: View, W: number) {
+    const ctx = this.r.ctx;
+    const t = Math.max(0, view.timeLeft);
+    const mm = Math.floor(Math.ceil(t) / 60);
+    const ss = Math.ceil(t) % 60;
+    const rush = t <= CONFIG.finalRushSeconds;
+    const cx = W / 2;
+    // 計時
+    ctx.fillStyle = rush ? `rgba(160,30,40,${0.75 + Math.sin(this.elapsed * 8) * 0.15})` : 'rgba(30,22,14,0.72)';
+    roundRect(ctx, cx - 62, 12, 124, 42, 21);
+    ctx.fill();
+    this.centerText(`${mm}:${String(ss).padStart(2, '0')}`, cx, 42, 26, '#ffffff');
+
+    // 淨化率
+    const cov = view.ground.coverage();
+    const bw = Math.max(140, Math.min(420, W - 520));
+    const bx = cx - bw / 2;
+    const by = 64;
+    ctx.fillStyle = 'rgba(30,22,14,0.72)';
+    roundRect(ctx, bx - 8, by - 6, bw + 16, 30, 15);
+    ctx.fill();
+    ctx.fillStyle = PALETTE.dirtDark;
+    roundRect(ctx, bx, by, bw, 18, 9);
+    ctx.fill();
+    const grad = ctx.createLinearGradient(bx, 0, bx + bw, 0);
+    grad.addColorStop(0, '#4fa83a');
+    grad.addColorStop(1, '#a8e86a');
+    ctx.fillStyle = grad;
+    roundRect(ctx, bx, by, Math.max(18, bw * cov), 18, 9);
+    ctx.fill();
+    CONFIG.starThresholds.forEach((th, i) => {
+      const x = bx + bw * th;
+      const reached = cov >= th;
+      ctx.strokeStyle = 'rgba(255,255,255,0.7)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(x, by - 2);
+      ctx.lineTo(x, by + 20);
+      ctx.stroke();
+      this.star(x, by + 34, 8, reached ? '#ffd84a' : 'rgba(255,255,255,0.35)');
+      if (i === 0) this.centerText('過關', x - 24, by + 39, 11, 'rgba(255,255,255,0.8)');
+    });
+    this.centerText(`淨化率 ${(cov * 100).toFixed(1)}%`, cx, by + 14, 13, '#ffffff');
+  }
+
+  private drawSelf(view: View, H: number) {
+    const self = view.players.find((p) => p.id === view.selfId);
+    if (!self) return;
+    const ctx = this.r.ctx;
+    const x = 20;
+    const y = H - 104;
+    ctx.fillStyle = 'rgba(30,22,14,0.75)';
+    roundRect(ctx, x, y, 300, 84, 16);
+    ctx.fill();
+
+    const bar = (label: string, frac: number, yy: number, color: string, extra?: string) => {
+      ctx.font = `bold 13px ${FONT}`;
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#f4ead8';
+      ctx.fillText(label, x + 14, yy + 11);
+      ctx.fillStyle = 'rgba(0,0,0,0.45)';
+      roundRect(ctx, x + 70, yy, 140, 14, 7);
+      ctx.fill();
+      ctx.fillStyle = color;
+      roundRect(ctx, x + 70, yy, Math.max(0, 140 * Math.min(1, frac)), 14, 7);
+      ctx.fill();
+      if (extra) {
+        ctx.font = `12px ${FONT}`;
+        ctx.fillStyle = '#f4ead8';
+        ctx.fillText(extra, x + 70 + 4, yy + 11);
+      }
+    };
+    bar('體力', self.hp / CONFIG.maxHp, y + 16, '#ff6b6b');
+    const low = self.water < 20;
+    bar('生命水', self.water / CONFIG.waterMax, y + 44, low && Math.sin(this.elapsed * 10) > 0 ? '#ffffff' : '#5cc8ff', self.submerged ? '潛入補水中…' : undefined);
+
+    // 大絕
+    const ux = x + 256;
+    const uy = y + 42;
+    const ready = self.ult >= 1;
+    ctx.fillStyle = 'rgba(0,0,0,0.45)';
+    ctx.beginPath();
+    ctx.arc(ux, uy, 28, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = ready ? '#c8ff9a' : '#8fd16a';
+    ctx.lineWidth = 6;
+    ctx.beginPath();
+    ctx.arc(ux, uy, 24, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.min(1, self.ult));
+    ctx.stroke();
+    if (ready) {
+      ctx.fillStyle = `rgba(200,255,154,${0.35 + Math.sin(this.elapsed * 6) * 0.2})`;
+      ctx.beginPath();
+      ctx.arc(ux, uy, 20, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    this.centerText(ready ? 'E' : `${Math.floor(self.ult * 100)}%`, ux, uy + (ready ? 8 : 5), ready ? 22 : 13, '#ffffff');
+    if (ready) this.centerText('生命綻放！', ux, y - 8, 13, '#c8ff9a');
+  }
+
+  private drawTeam(view: View) {
+    const ctx = this.r.ctx;
+    let y = 16;
+    for (const p of view.players) {
+      ctx.fillStyle = 'rgba(30,22,14,0.65)';
+      roundRect(ctx, 14, y, 190, 30, 15);
+      ctx.fill();
+      ctx.fillStyle = PLAYER_COLORS[p.color % 4];
+      ctx.beginPath();
+      ctx.arc(30, y + 15, 8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.font = `bold 13px ${FONT}`;
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(p.name + (p.id === view.selfId ? '（你）' : ''), 44, y + 19);
+      const status = p.downed ? '倒地' : p.submerged ? '潛入' : '';
+      if (status) {
+        ctx.fillStyle = p.downed ? '#ff9a9a' : '#9fe28a';
+        ctx.textAlign = 'right';
+        ctx.fillText(status, 196, y + 19);
+      } else {
+        ctx.fillStyle = 'rgba(0,0,0,0.5)';
+        ctx.fillRect(150, y + 12, 44, 6);
+        ctx.fillStyle = '#ff6b6b';
+        ctx.fillRect(150, y + 12, 44 * (p.hp / CONFIG.maxHp), 6);
+      }
+      y += 36;
+    }
+  }
+
+  private drawMinimap(view: View, W: number) {
+    const g = view.ground;
+    if (!this.mini || this.mini.width !== g.cols) {
+      this.mini = document.createElement('canvas');
+      this.mini.width = g.cols;
+      this.mini.height = g.rows;
+      this.miniData = this.mini.getContext('2d')!.createImageData(g.cols, g.rows);
+      this.miniAt = -1;
+    }
+    if (this.elapsed - this.miniAt > 0.25) {
+      this.miniAt = this.elapsed;
+      const d = this.miniData!.data;
+      for (let i = 0; i < g.cells.length; i++) {
+        const v = g.cells[i];
+        const [r, gg, b] = v === PURIFIED ? [92, 174, 69] : v === BLOCKED ? [70, 66, 60] : [120, 96, 66];
+        d[i * 4] = r;
+        d[i * 4 + 1] = gg;
+        d[i * 4 + 2] = b;
+        d[i * 4 + 3] = 255;
+      }
+      this.mini.getContext('2d')!.putImageData(this.miniData!, 0, 0);
+    }
+    const ctx = this.r.ctx;
+    const mw = 190;
+    const mh = (mw * view.map.height) / view.map.width;
+    const mx = W - mw - 16;
+    const my = 16;
+    ctx.fillStyle = 'rgba(30,22,14,0.75)';
+    roundRect(ctx, mx - 6, my - 6, mw + 12, mh + 12, 10);
+    ctx.fill();
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(this.mini, mx, my, mw, mh);
+    ctx.imageSmoothingEnabled = true;
+    const sx = mw / view.map.width;
+    for (const n of view.nests) {
+      if (!n.alive) continue;
+      ctx.fillStyle = PALETTE.blightGlow;
+      ctx.beginPath();
+      ctx.arc(mx + n.x * sx, my + n.y * sx, 5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    for (const e of view.enemies) {
+      ctx.fillStyle = '#4a2350';
+      ctx.fillRect(mx + e.x * sx - 1.5, my + e.y * sx - 1.5, 3, 3);
+    }
+    for (const p of view.players) {
+      ctx.fillStyle = PLAYER_COLORS[p.color % 4];
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = p.id === view.selfId ? 2 : 1;
+      ctx.beginPath();
+      ctx.arc(mx + p.x * sx, my + p.y * sx, 4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+    // 目前畫面範圍
+    const vw = this.r.width / this.r.scale;
+    const vh = this.r.height / this.r.scale;
+    ctx.strokeStyle = 'rgba(255,255,255,0.6)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(mx + (this.r.camX - vw / 2) * sx, my + (this.r.camY - vh / 2) * sx, vw * sx, vh * sx);
+  }
+
+  private drawBanners(W: number, H: number, dt: number) {
+    const keep: Banner[] = [];
+    let y = H * 0.3;
+    for (const b of this.banners) {
+      b.life -= dt;
+      if (b.life <= 0) continue;
+      const age = b.max - b.life;
+      const a = Math.min(1, age * 5, b.life * 2);
+      const pop = 1 + Math.max(0, 0.25 - age) * 1.2;
+      this.r.ctx.globalAlpha = a;
+      this.centerText(b.text, W / 2, y, 40 * pop, b.color, true);
+      if (b.sub) this.centerText(b.sub, W / 2, y + 32, 18, '#ffffff', true);
+      this.r.ctx.globalAlpha = 1;
+      y += b.sub ? 80 : 56;
+      keep.push(b);
+    }
+    this.banners = keep;
+  }
+
+  private centerText(text: string, x: number, y: number, size: number, color: string, outline = false) {
+    const ctx = this.r.ctx;
+    ctx.font = `900 ${size}px ${FONT}`;
+    ctx.textAlign = 'center';
+    if (outline) {
+      ctx.lineWidth = Math.max(3, size / 7);
+      ctx.strokeStyle = 'rgba(30,20,10,0.85)';
+      ctx.lineJoin = 'round';
+      ctx.strokeText(text, x, y);
+    }
+    ctx.fillStyle = color;
+    ctx.fillText(text, x, y);
+  }
+
+  private pill(text: string, x: number, y: number, size: number, color = '#ffffff') {
+    const ctx = this.r.ctx;
+    ctx.font = `bold ${size}px ${FONT}`;
+    const w = ctx.measureText(text).width + 32;
+    ctx.fillStyle = 'rgba(30,22,14,0.75)';
+    roundRect(ctx, x - w / 2, y - size - 8, w, size + 20, (size + 20) / 2);
+    ctx.fill();
+    ctx.fillStyle = color;
+    ctx.textAlign = 'center';
+    ctx.fillText(text, x, y + 2);
+  }
+
+  private star(x: number, y: number, r: number, color: string) {
+    const ctx = this.r.ctx;
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    for (let k = 0; k < 10; k++) {
+      const a = -Math.PI / 2 + (k * Math.PI) / 5;
+      const rr = k % 2 === 0 ? r : r * 0.45;
+      const px = x + Math.cos(a) * rr;
+      const py = y + Math.sin(a) * rr;
+      if (k === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fill();
+  }
+}

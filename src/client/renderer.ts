@@ -1,0 +1,777 @@
+// 世界繪製：地面、障礙物、巢穴、怪物、玩家、粒子與特效。
+import { CONFIG } from '../config';
+import type { View, ViewPlayer } from '../net/view';
+import { PURIFIED, type Ground } from '../sim/ground';
+import type { GameEvent } from '../sim/types';
+import { dirtTexture, FLOWER_COLORS, grassTexture, hash01, PALETTE, PLAYER_COLORS, PLAYER_COLORS_DARK, stoneTexture } from './art';
+
+interface Particle {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  life: number;
+  max: number;
+  size: number;
+  color: string;
+  kind: 'drop' | 'speck' | 'petal' | 'puff';
+  spin?: number;
+}
+
+interface Ring {
+  x: number;
+  y: number;
+  r0: number;
+  r1: number;
+  life: number;
+  max: number;
+  color: string;
+  width: number;
+}
+
+export class Renderer {
+  readonly ctx: CanvasRenderingContext2D;
+  private dpr = 1;
+  private cssW = 0;
+  private cssH = 0;
+  scale = 1;
+  camX = 0;
+  camY = 0;
+
+  private groundCanvas: HTMLCanvasElement | null = null;
+  private groundCtx: CanvasRenderingContext2D | null = null;
+  private ground: Ground | null = null;
+  private dirtPat: CanvasPattern | null = null;
+  private grassPat: CanvasPattern | null = null;
+  private stonePat: CanvasPattern | null = null;
+  private dirty = new Set<number>();
+
+  private particles: Particle[] = [];
+  private rings: Ring[] = [];
+  private shake = 0;
+  private sprayAcc = new Map<string, number>();
+  private lastEnemyPos = new Map<number, { x: number; y: number; dir: number }>();
+  hurtFlash = 0;
+  time = 0;
+
+  constructor(readonly canvas: HTMLCanvasElement) {
+    this.ctx = canvas.getContext('2d')!;
+    this.resize();
+    window.addEventListener('resize', () => this.resize());
+  }
+
+  resize() {
+    this.dpr = Math.min(2, window.devicePixelRatio || 1);
+    this.cssW = window.innerWidth;
+    this.cssH = window.innerHeight;
+    this.canvas.width = Math.round(this.cssW * this.dpr);
+    this.canvas.height = Math.round(this.cssH * this.dpr);
+    this.canvas.style.width = `${this.cssW}px`;
+    this.canvas.style.height = `${this.cssH}px`;
+    // 至少看得到 1100 x 680 的世界範圍
+    this.scale = Math.min(this.cssW / 1100, this.cssH / 680);
+  }
+
+  get width() {
+    return this.cssW;
+  }
+
+  get height() {
+    return this.cssH;
+  }
+
+  /** 新對局開始：重建地面圖層。 */
+  attach(view: View) {
+    const { map, ground } = view;
+    this.ground = ground;
+    this.groundCanvas = document.createElement('canvas');
+    this.groundCanvas.width = map.width;
+    this.groundCanvas.height = map.height;
+    this.groundCtx = this.groundCanvas.getContext('2d')!;
+    const g = this.groundCtx;
+    this.dirtPat = g.createPattern(dirtTexture(), 'repeat');
+    this.grassPat = g.createPattern(grassTexture(), 'repeat');
+    this.stonePat = this.ctx.createPattern(stoneTexture(), 'repeat');
+    for (let i = 0; i < ground.cells.length; i++) this.drawCell(i);
+    this.dirty.clear();
+    this.particles = [];
+    this.rings = [];
+    this.lastEnemyPos.clear();
+    const self = view.players.find((p) => p.id === view.selfId);
+    if (self) {
+      this.camX = self.x;
+      this.camY = self.y;
+    }
+  }
+
+  markCells(cells: number[]) {
+    const g = this.ground;
+    if (!g) return;
+    for (const i of cells) {
+      const c = i % g.cols;
+      for (let dr = -1; dr <= 1; dr++) {
+        for (let dc = -1; dc <= 1; dc++) {
+          const cc = c + dc;
+          const j = i + dr * g.cols + dc;
+          if (cc < 0 || cc >= g.cols || j < 0 || j >= g.cells.length) continue;
+          this.dirty.add(j);
+        }
+      }
+    }
+  }
+
+  private drawCell(i: number) {
+    const g = this.ground!;
+    const ctx = this.groundCtx!;
+    const s = g.cellSize;
+    const c = i % g.cols;
+    const r = (i - c) / g.cols;
+    const x = c * s;
+    const y = r * s;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(x, y, s, s);
+    ctx.clip();
+    ctx.fillStyle = this.dirtPat!;
+    ctx.fillRect(x, y, s, s);
+    // 先畫深色邊，再畫草地，讓淨化地有圓潤的輪廓
+    const blobs: [number, number][] = [];
+    for (let dr = -1; dr <= 1; dr++) {
+      for (let dc = -1; dc <= 1; dc++) {
+        const cc = c + dc;
+        const rr = r + dr;
+        if (cc < 0 || rr < 0 || cc >= g.cols || rr >= g.rows) continue;
+        if (g.cells[rr * g.cols + cc] === PURIFIED) blobs.push([(cc + 0.5) * s, (rr + 0.5) * s]);
+      }
+    }
+    if (blobs.length) {
+      ctx.fillStyle = PALETTE.grassDark;
+      ctx.beginPath();
+      for (const [bx, by] of blobs) {
+        ctx.moveTo(bx + s * 0.88, by);
+        ctx.arc(bx, by, s * 0.88, 0, Math.PI * 2);
+      }
+      ctx.fill();
+      ctx.fillStyle = this.grassPat!;
+      ctx.beginPath();
+      for (const [bx, by] of blobs) {
+        ctx.moveTo(bx + s * 0.76, by);
+        ctx.arc(bx, by, s * 0.76, 0, Math.PI * 2);
+      }
+      ctx.fill();
+    }
+    if (g.cells[i] === PURIFIED) {
+      const h = hash01(i);
+      if (h < 0.16) {
+        // 小花
+        const fx = x + 4 + hash01(i * 7) * (s - 8);
+        const fy = y + 4 + hash01(i * 13) * (s - 8);
+        ctx.fillStyle = FLOWER_COLORS[Math.floor(hash01(i * 3) * FLOWER_COLORS.length)];
+        for (let k = 0; k < 5; k++) {
+          const a = (k / 5) * Math.PI * 2;
+          ctx.beginPath();
+          ctx.arc(fx + Math.cos(a) * 2.2, fy + Math.sin(a) * 2.2, 1.7, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.fillStyle = '#ffcf3a';
+        ctx.beginPath();
+        ctx.arc(fx, fy, 1.4, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (h < 0.4) {
+        // 草叢
+        ctx.strokeStyle = PALETTE.grassLight;
+        ctx.lineWidth = 1.3;
+        const bx = x + 3 + hash01(i * 5) * (s - 6);
+        const by = y + s - 3;
+        ctx.beginPath();
+        ctx.moveTo(bx, by);
+        ctx.lineTo(bx - 2, by - 6);
+        ctx.moveTo(bx, by);
+        ctx.lineTo(bx + 1, by - 7);
+        ctx.moveTo(bx, by);
+        ctx.lineTo(bx + 3, by - 5);
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+
+  /** 把遊戲事件轉成特效。selfId 用來決定是否閃紅。 */
+  handleEvents(events: GameEvent[], selfId: string) {
+    for (const e of events) {
+      switch (e.type) {
+        case 'ult':
+          this.rings.push({ x: e.x, y: e.y, r0: 20, r1: CONFIG.ultRadius, life: 0.6, max: 0.6, color: '#c8ff9a', width: 14 });
+          this.rings.push({ x: e.x, y: e.y, r0: 10, r1: CONFIG.ultRadius * 0.7, life: 0.45, max: 0.45, color: '#ffffff', width: 6 });
+          this.burst(e.x, e.y, 46, 'petal', 260);
+          this.shake = Math.max(this.shake, 10);
+          break;
+        case 'nestDestroyed':
+          this.rings.push({ x: e.x, y: e.y, r0: 30, r1: CONFIG.nestBurstRadius, life: 0.8, max: 0.8, color: '#e8ffb0', width: 18 });
+          this.burst(e.x, e.y, 70, 'petal', 320);
+          this.burst(e.x, e.y, 24, 'puff', 120, PALETTE.blight);
+          this.shake = Math.max(this.shake, 16);
+          break;
+        case 'enemyKilled':
+          this.burst(e.x, e.y, 14, 'puff', 110, PALETTE.blight);
+          this.burst(e.x, e.y, 10, 'speck', 140, PALETTE.grassLight);
+          break;
+        case 'enemyHit':
+          this.burst(e.x, e.y, 3, 'speck', 90, '#ffffff');
+          break;
+        case 'sporeLand':
+          this.rings.push({ x: e.x, y: e.y, r0: 6, r1: CONFIG.sporeWitherRadius, life: 0.35, max: 0.35, color: PALETTE.blightGlow, width: 5 });
+          this.burst(e.x, e.y, 10, 'puff', 90, '#6b3577');
+          break;
+        case 'playerDown':
+          this.burst(e.x, e.y, 18, 'puff', 120, '#d9d2c5');
+          if (e.id === selfId) this.shake = Math.max(this.shake, 12);
+          break;
+        case 'playerHurt':
+          if (e.id === selfId) {
+            this.hurtFlash = 1;
+            this.shake = Math.max(this.shake, 5);
+          }
+          break;
+        case 'enemySpawn':
+          this.rings.push({ x: e.x, y: e.y, r0: 30, r1: 6, life: 0.4, max: 0.4, color: PALETTE.blightGlow, width: 4 });
+          break;
+        default:
+          break;
+      }
+    }
+  }
+
+  private burst(x: number, y: number, n: number, kind: Particle['kind'], speed: number, color?: string) {
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const v = speed * (0.3 + Math.random() * 0.7);
+      const life = kind === 'petal' ? 0.7 + Math.random() * 0.6 : 0.35 + Math.random() * 0.35;
+      this.particles.push({
+        x,
+        y,
+        vx: Math.cos(a) * v,
+        vy: Math.sin(a) * v,
+        life,
+        max: life,
+        size: kind === 'puff' ? 6 + Math.random() * 6 : kind === 'petal' ? 3 + Math.random() * 2 : 2,
+        color: color ?? FLOWER_COLORS[Math.floor(Math.random() * FLOWER_COLORS.length)],
+        kind,
+        spin: Math.random() * Math.PI * 2,
+      });
+    }
+  }
+
+  /** 世界座標 → 畫面座標（CSS 像素）。 */
+  toScreen(x: number, y: number) {
+    return { x: (x - this.camX) * this.scale + this.cssW / 2, y: (y - this.camY) * this.scale + this.cssH / 2 };
+  }
+
+  render(view: View, dt: number) {
+    this.time += dt;
+    const ctx = this.ctx;
+    const g = view.ground;
+    if (g !== this.ground) this.attach(view);
+    for (const i of this.dirty) this.drawCell(i);
+    this.dirty.clear();
+
+    // 攝影機跟著自己
+    const self = view.players.find((p) => p.id === view.selfId);
+    if (self) {
+      const k = 1 - Math.exp(-dt * 10);
+      this.camX += (self.x - this.camX) * k;
+      this.camY += (self.y - this.camY) * k;
+    }
+    const halfW = this.cssW / 2 / this.scale;
+    const halfH = this.cssH / 2 / this.scale;
+    const clampAxis = (v: number, half: number, size: number) => (size <= half * 2 ? size / 2 : Math.max(half, Math.min(size - half, v)));
+    this.camX = clampAxis(this.camX, halfW, view.map.width);
+    this.camY = clampAxis(this.camY, halfH, view.map.height);
+
+    this.shake = Math.max(0, this.shake - dt * 40);
+    const sx = (Math.random() - 0.5) * this.shake;
+    const sy = (Math.random() - 0.5) * this.shake;
+
+    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    ctx.fillStyle = '#2d2418';
+    ctx.fillRect(0, 0, this.cssW, this.cssH);
+    const z = this.scale * this.dpr;
+    ctx.setTransform(z, 0, 0, z, (this.cssW / 2 - this.camX * this.scale + sx) * this.dpr, (this.cssH / 2 - this.camY * this.scale + sy) * this.dpr);
+
+    ctx.drawImage(this.groundCanvas!, 0, 0);
+    this.drawObstacles(view);
+    for (const n of view.nests) this.drawNest(n.x, n.y, n.hp / n.maxHp, n.alive);
+    for (const sp of view.spores) this.drawSpore(sp.x, sp.y);
+    for (const e of view.enemies) {
+      if (e.kind === 'bug') this.drawBug(e.id, e.x, e.y, e.hp / CONFIG.bugHp);
+      else this.drawSpitter(e.x, e.y, e.hp / CONFIG.spitterHp, e.id);
+    }
+    this.emitSpray(view.players, dt);
+    this.updateParticles(dt, 'drop');
+    const ordered = [...view.players].sort((a, b) => a.y - b.y);
+    for (const p of ordered) this.drawPlayer(p, p.id === view.selfId);
+    this.updateParticles(dt, 'other');
+    this.drawRings(dt);
+
+    this.hurtFlash = Math.max(0, this.hurtFlash - dt * 2.5);
+    this.lastEnemyPos.forEach((_v, id) => {
+      if (!view.enemies.some((e) => e.id === id)) this.lastEnemyPos.delete(id);
+    });
+  }
+
+  private drawObstacles(view: View) {
+    const ctx = this.ctx;
+    for (const o of view.map.obstacles) {
+      if (o.kind === 'wall') {
+        ctx.fillStyle = 'rgba(0,0,0,0.25)';
+        ctx.fillRect(o.x + 4, o.y + 6, o.w, o.h);
+        ctx.fillStyle = this.stonePat!;
+        ctx.fillRect(o.x, o.y, o.w, o.h);
+        ctx.fillStyle = 'rgba(255,255,255,0.18)';
+        ctx.fillRect(o.x, o.y, o.w, 4);
+        ctx.strokeStyle = PALETTE.stoneDark;
+        ctx.lineWidth = 2;
+        ctx.strokeRect(o.x + 1, o.y + 1, o.w - 2, o.h - 2);
+      } else {
+        const cx = o.x + o.w / 2;
+        const cy = o.y + o.h / 2;
+        const r = o.w / 2;
+        ctx.fillStyle = 'rgba(0,0,0,0.25)';
+        ctx.beginPath();
+        ctx.ellipse(cx + 4, cy + 7, r, r * 0.85, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = PALETTE.stoneDark;
+        this.blobPath(cx, cy, r + 2, o.x * 7 + o.y);
+        ctx.fill();
+        ctx.fillStyle = PALETTE.stone;
+        this.blobPath(cx, cy - 2, r - 1, o.x * 7 + o.y);
+        ctx.fill();
+        ctx.fillStyle = PALETTE.stoneLight;
+        ctx.beginPath();
+        ctx.ellipse(cx - r * 0.3, cy - r * 0.4, r * 0.35, r * 0.2, -0.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+
+  private blobPath(cx: number, cy: number, r: number, seed: number) {
+    const ctx = this.ctx;
+    ctx.beginPath();
+    const n = 9;
+    for (let k = 0; k <= n; k++) {
+      const a = (k / n) * Math.PI * 2;
+      const rr = r * (0.88 + hash01(seed + (k % n)) * 0.18);
+      const x = cx + Math.cos(a) * rr;
+      const y = cy + Math.sin(a) * rr;
+      if (k === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.closePath();
+  }
+
+  private drawNest(x: number, y: number, frac: number, alive: boolean) {
+    const ctx = this.ctx;
+    const R = CONFIG.nestRadius;
+    if (!alive) {
+      // 被淨化後：枯樹樁上長出新芽
+      ctx.fillStyle = '#7a5a3a';
+      ctx.beginPath();
+      ctx.ellipse(x, y + 6, 22, 14, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#9c7a52';
+      ctx.beginPath();
+      ctx.ellipse(x, y + 2, 18, 10, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = PALETTE.grassDark;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.quadraticCurveTo(x + 2, y - 14, x - 2, y - 22);
+      ctx.stroke();
+      ctx.fillStyle = PALETTE.grassLight;
+      ctx.beginPath();
+      ctx.ellipse(x - 8, y - 18, 7, 4, -0.5, 0, Math.PI * 2);
+      ctx.ellipse(x + 6, y - 22, 7, 4, 0.5, 0, Math.PI * 2);
+      ctx.fill();
+      return;
+    }
+    const pulse = 1 + Math.sin(this.time * 3) * 0.04;
+    ctx.fillStyle = 'rgba(0,0,0,0.3)';
+    ctx.beginPath();
+    ctx.ellipse(x + 5, y + 10, R * 1.1, R * 0.8, 0, 0, Math.PI * 2);
+    ctx.fill();
+    // 尖刺外殼
+    ctx.fillStyle = PALETTE.blightDark;
+    ctx.beginPath();
+    const spikes = 14;
+    for (let k = 0; k <= spikes * 2; k++) {
+      const a = (k / (spikes * 2)) * Math.PI * 2 + this.time * 0.15;
+      const rr = (k % 2 === 0 ? R * 1.22 : R * 0.86) * pulse;
+      const px = x + Math.cos(a) * rr;
+      const py = y + Math.sin(a) * rr;
+      if (k === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = PALETTE.blight;
+    ctx.beginPath();
+    ctx.arc(x, y, R * 0.86 * pulse, 0, Math.PI * 2);
+    ctx.fill();
+    // 發光核心
+    const glow = ctx.createRadialGradient(x, y - 4, 2, x, y, R * 0.7);
+    glow.addColorStop(0, '#ffb3f5');
+    glow.addColorStop(0.35, PALETTE.blightGlow);
+    glow.addColorStop(1, 'rgba(120,30,140,0)');
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(x, y, R * 0.7 * (1 + Math.sin(this.time * 5) * 0.08), 0, Math.PI * 2);
+    ctx.fill();
+    this.hpBar(x, y - R * 1.35, 80, frac, '#e05ad8');
+  }
+
+  private hpBar(x: number, y: number, w: number, frac: number, color: string) {
+    const ctx = this.ctx;
+    ctx.fillStyle = 'rgba(0,0,0,0.55)';
+    roundRect(ctx, x - w / 2 - 2, y - 3, w + 4, 8, 4);
+    ctx.fill();
+    ctx.fillStyle = color;
+    roundRect(ctx, x - w / 2, y - 1, Math.max(0, w * Math.min(1, frac)), 4, 2);
+    ctx.fill();
+  }
+
+  private drawBug(id: number, x: number, y: number, frac: number) {
+    const ctx = this.ctx;
+    const prev = this.lastEnemyPos.get(id);
+    let dir = prev?.dir ?? Math.PI / 2;
+    if (prev && Math.hypot(x - prev.x, y - prev.y) > 0.3) dir = Math.atan2(y - prev.y, x - prev.x);
+    this.lastEnemyPos.set(id, { x, y, dir });
+    const r = CONFIG.bugRadius;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.fillStyle = 'rgba(0,0,0,0.28)';
+    ctx.beginPath();
+    ctx.ellipse(3, 6, r * 1.3, r * 0.8, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.rotate(dir);
+    const wig = Math.sin(this.time * 18 + id) * 3;
+    ctx.strokeStyle = PALETTE.blightDark;
+    ctx.lineWidth = 2;
+    for (const side of [-1, 1]) {
+      for (let k = -1; k <= 1; k++) {
+        ctx.beginPath();
+        ctx.moveTo(k * 6, 0);
+        ctx.lineTo(k * 6 + (k === 0 ? wig : -wig) * side, side * (r + 4));
+        ctx.stroke();
+      }
+    }
+    for (let k = 2; k >= 0; k--) {
+      ctx.fillStyle = k === 0 ? PALETTE.blight : k === 1 ? '#3d1c44' : PALETTE.blightDark;
+      ctx.beginPath();
+      ctx.arc(-k * 9 + 4, 0, r - k * 2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.fillStyle = '#ff7ce0';
+    ctx.beginPath();
+    ctx.arc(10, -4, 2.6, 0, Math.PI * 2);
+    ctx.arc(10, 4, 2.6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    if (frac < 1) this.hpBar(x, y - r - 12, 30, frac, '#e05ad8');
+  }
+
+  private drawSpitter(x: number, y: number, frac: number, id: number) {
+    const ctx = this.ctx;
+    const r = CONFIG.spitterRadius;
+    const pulse = 1 + Math.sin(this.time * 4 + id) * 0.07;
+    ctx.fillStyle = 'rgba(0,0,0,0.28)';
+    ctx.beginPath();
+    ctx.ellipse(x + 3, y + 8, r * 1.2, r * 0.7, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#3a5a2a';
+    for (const a of [-2.4, -0.7, 0.9, 2.5]) {
+      ctx.beginPath();
+      ctx.ellipse(x + Math.cos(a) * r, y + 6 + Math.sin(a) * r * 0.5, 9, 4, a, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.fillStyle = PALETTE.blight;
+    ctx.beginPath();
+    ctx.arc(x, y, r * pulse, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#7a3a88';
+    for (let k = 0; k < 4; k++) {
+      ctx.beginPath();
+      ctx.arc(x + Math.cos(k * 1.7 + id) * r * 0.55, y + Math.sin(k * 1.7 + id) * r * 0.55, 2.8, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.fillStyle = PALETTE.blightDark;
+    ctx.beginPath();
+    ctx.arc(x, y - 3, r * 0.42 * pulse, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = PALETTE.blightGlow;
+    ctx.beginPath();
+    ctx.arc(x, y - 3, r * 0.22, 0, Math.PI * 2);
+    ctx.fill();
+    if (frac < 1) this.hpBar(x, y - r - 12, 32, frac, '#e05ad8');
+  }
+
+  private drawSpore(x: number, y: number) {
+    const ctx = this.ctx;
+    const hop = 10 + Math.sin(this.time * 12 + x * 0.05) * 3;
+    ctx.fillStyle = 'rgba(0,0,0,0.25)';
+    ctx.beginPath();
+    ctx.ellipse(x, y + 4, 6, 3, 0, 0, Math.PI * 2);
+    ctx.fill();
+    const glow = ctx.createRadialGradient(x, y - hop, 1, x, y - hop, 11);
+    glow.addColorStop(0, '#ffd2fa');
+    glow.addColorStop(0.4, PALETTE.blightGlow);
+    glow.addColorStop(1, 'rgba(180,60,200,0)');
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(x, y - hop, 11, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  private drawPlayer(p: ViewPlayer, isSelf: boolean) {
+    const ctx = this.ctx;
+    const r = CONFIG.playerRadius;
+    const col = PLAYER_COLORS[p.color % 4];
+    const dark = PLAYER_COLORS_DARK[p.color % 4];
+
+    if (p.submerged) {
+      // 潛入草叢：只看得到草在晃
+      const t = this.time * 9;
+      ctx.globalAlpha = isSelf ? 0.85 : 0.5;
+      ctx.strokeStyle = PALETTE.grassLight;
+      ctx.lineWidth = 2.2;
+      for (let k = -2; k <= 2; k++) {
+        const sway = Math.sin(t + k) * 3;
+        ctx.beginPath();
+        ctx.moveTo(p.x + k * 5, p.y + 6);
+        ctx.lineTo(p.x + k * 5 + sway, p.y - 8 - Math.abs(k) * -2);
+        ctx.stroke();
+      }
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.ellipse(p.x, p.y + 4, r * 1.1, r * 0.55, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+      if (!isSelf) this.nameTag(p, col, -14);
+      return;
+    }
+
+    ctx.globalAlpha = p.downed ? 0.45 : 1;
+    // 影子
+    ctx.fillStyle = 'rgba(0,0,0,0.28)';
+    ctx.beginPath();
+    ctx.ellipse(p.x + 3, p.y + 8, r * 1.05, r * 0.6, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 噴壺
+    const ax = Math.cos(p.aim);
+    const ay = Math.sin(p.aim);
+    ctx.save();
+    ctx.translate(p.x + ax * (r - 2), p.y + ay * (r - 2));
+    ctx.rotate(p.aim);
+    ctx.fillStyle = '#7fb3c9';
+    roundRect(ctx, -4, -6, 12, 12, 3);
+    ctx.fill();
+    ctx.strokeStyle = '#4c7f95';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.strokeStyle = '#4c7f95';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(6, 0);
+    ctx.lineTo(16, -3);
+    ctx.stroke();
+    ctx.restore();
+
+    // 身體
+    ctx.fillStyle = dark;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, r + 2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = col;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+    ctx.fill();
+    // 眼睛看向瞄準方向
+    const ex = ax * 4;
+    const ey = ay * 3 + 2;
+    ctx.fillStyle = PALETTE.ink;
+    if (p.downed) {
+      ctx.strokeStyle = PALETTE.ink;
+      ctx.lineWidth = 1.6;
+      for (const side of [-1, 1]) {
+        const cx = p.x + side * 5;
+        const cy = p.y + 2;
+        ctx.beginPath();
+        ctx.moveTo(cx - 2, cy - 2);
+        ctx.lineTo(cx + 2, cy + 2);
+        ctx.moveTo(cx + 2, cy - 2);
+        ctx.lineTo(cx - 2, cy + 2);
+        ctx.stroke();
+      }
+    } else {
+      ctx.beginPath();
+      ctx.arc(p.x - 5 + ex, p.y + ey, 2.2, 0, Math.PI * 2);
+      ctx.arc(p.x + 5 + ex, p.y + ey, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    // 草帽
+    ctx.fillStyle = '#e9c77b';
+    ctx.beginPath();
+    ctx.ellipse(p.x, p.y - 8, r + 5, 7, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#b8924a';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.fillStyle = '#f3d590';
+    ctx.beginPath();
+    ctx.ellipse(p.x, p.y - 12, r - 4, 6, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = col;
+    ctx.fillRect(p.x - (r - 4), p.y - 11, (r - 4) * 2, 3);
+    ctx.globalAlpha = 1;
+
+    if (p.downed) {
+      ctx.fillStyle = '#fff';
+      ctx.font = 'bold 14px "Noto Sans TC", "Microsoft JhengHei", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(`${Math.ceil(p.respawnTimer)}`, p.x, p.y - 26);
+    }
+    if (!isSelf) {
+      this.nameTag(p, col, -30);
+      if (p.hp < CONFIG.maxHp && !p.downed) this.hpBar(p.x, p.y + r + 10, 30, p.hp / CONFIG.maxHp, '#ff6b6b');
+    }
+  }
+
+  private nameTag(p: ViewPlayer, col: string, dy: number) {
+    const ctx = this.ctx;
+    ctx.font = 'bold 12px "Noto Sans TC", "Microsoft JhengHei", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = 'rgba(0,0,0,0.6)';
+    ctx.strokeText(p.name, p.x, p.y + dy);
+    ctx.fillStyle = col;
+    ctx.fillText(p.name, p.x, p.y + dy);
+  }
+
+  /** 純視覺的噴灑水滴（真正的淨化由房主模擬）。 */
+  private emitSpray(players: ViewPlayer[], dt: number) {
+    for (const p of players) {
+      if (!p.spraying || p.submerged || p.downed) {
+        this.sprayAcc.delete(p.id);
+        continue;
+      }
+      let acc = (this.sprayAcc.get(p.id) ?? 0) + dt * 30;
+      while (acc >= 1) {
+        acc -= 1;
+        const a = p.aim + (Math.random() - 0.5) * CONFIG.dropletSpread * 2;
+        const reach = CONFIG.sprayRange * (CONFIG.dropletMinReach + Math.random() * (1 - CONFIG.dropletMinReach));
+        const life = reach / CONFIG.dropletSpeed;
+        this.particles.push({
+          x: p.x + Math.cos(a) * (CONFIG.playerRadius + 12),
+          y: p.y + Math.sin(a) * (CONFIG.playerRadius + 12),
+          vx: Math.cos(a) * CONFIG.dropletSpeed,
+          vy: Math.sin(a) * CONFIG.dropletSpeed,
+          life,
+          max: life,
+          size: 2.5 + Math.random() * 2,
+          color: Math.random() < 0.7 ? PALETTE.water : '#ffffff',
+          kind: 'drop',
+        });
+      }
+      this.sprayAcc.set(p.id, acc);
+    }
+  }
+
+  private updateParticles(dt: number, which: 'drop' | 'other') {
+    const ctx = this.ctx;
+    const keep: Particle[] = [];
+    for (const pt of this.particles) {
+      const mine = which === 'drop' ? pt.kind === 'drop' : pt.kind !== 'drop';
+      if (!mine) {
+        keep.push(pt);
+        continue;
+      }
+      pt.life -= dt;
+      if (pt.life <= 0) {
+        if (pt.kind === 'drop' && Math.random() < 0.5) {
+          for (let k = 0; k < 2; k++) {
+            const a = Math.random() * Math.PI * 2;
+            keep.push({ x: pt.x, y: pt.y, vx: Math.cos(a) * 40, vy: Math.sin(a) * 40, life: 0.25, max: 0.25, size: 2, color: PALETTE.grassLight, kind: 'speck' });
+          }
+        }
+        continue;
+      }
+      const drag = pt.kind === 'drop' ? 1 : Math.exp(-dt * (pt.kind === 'petal' ? 2.5 : 4));
+      pt.vx *= drag;
+      pt.vy *= drag;
+      pt.x += pt.vx * dt;
+      pt.y += pt.vy * dt;
+      const f = pt.life / pt.max;
+      ctx.globalAlpha = pt.kind === 'drop' ? 0.9 : Math.min(1, f * 1.5);
+      ctx.fillStyle = pt.color;
+      if (pt.kind === 'petal') {
+        pt.spin = (pt.spin ?? 0) + dt * 6;
+        ctx.save();
+        ctx.translate(pt.x, pt.y);
+        ctx.rotate(pt.spin);
+        ctx.beginPath();
+        ctx.ellipse(0, 0, pt.size, pt.size * 0.5, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      } else if (pt.kind === 'drop') {
+        // 水滴飛行時有一點拋物線高度
+        const t = 1 - f;
+        const lift = Math.sin(t * Math.PI) * 10;
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y - lift, pt.size, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, pt.kind === 'puff' ? pt.size * (1.6 - f * 0.6) : pt.size, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      keep.push(pt);
+    }
+    ctx.globalAlpha = 1;
+    this.particles = keep.length > 2500 ? keep.slice(-2500) : keep;
+  }
+
+  private drawRings(dt: number) {
+    const ctx = this.ctx;
+    const keep: Ring[] = [];
+    for (const r of this.rings) {
+      r.life -= dt;
+      if (r.life <= 0) continue;
+      const t = 1 - r.life / r.max;
+      const ease = 1 - (1 - t) * (1 - t);
+      ctx.globalAlpha = r.life / r.max;
+      ctx.strokeStyle = r.color;
+      ctx.lineWidth = r.width * (1 - t * 0.6);
+      ctx.beginPath();
+      ctx.arc(r.x, r.y, Math.max(1, r.r0 + (r.r1 - r.r0) * ease), 0, Math.PI * 2);
+      ctx.stroke();
+      keep.push(r);
+    }
+    ctx.globalAlpha = 1;
+    this.rings = keep;
+  }
+}
+
+export function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
+  w = Math.max(0, w);
+  h = Math.max(0, h);
+  const rr = Math.max(0, Math.min(r, w / 2, h / 2)); // arcTo 不接受負半徑
+  ctx.beginPath();
+  ctx.moveTo(x + rr, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rr);
+  ctx.arcTo(x + w, y + h, x, y + h, rr);
+  ctx.arcTo(x, y + h, x, y, rr);
+  ctx.arcTo(x, y, x + w, y, rr);
+  ctx.closePath();
+}

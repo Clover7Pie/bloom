@@ -1,0 +1,258 @@
+// DOM 介面：標題、連線中、大廳、結算。玩家名稱一律用 textContent，避免 HTML 注入。
+import { PLAYER_COLORS } from '../client/art';
+import type { MatchResult, PlayerSlot } from '../sim/types';
+
+type Child = Node | string | null | undefined | false;
+
+function h<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  props: Record<string, string | (() => void) | undefined> = {},
+  ...children: Child[]
+): HTMLElementTagNameMap[K] {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k === 'onclick' && typeof v === 'function') el.addEventListener('click', v as () => void);
+    else if (k === 'class') el.className = v as string;
+    else if (v !== undefined) el.setAttribute(k, v as string);
+  }
+  for (const c of children) {
+    if (c === null || c === undefined || c === false) continue;
+    el.append(typeof c === 'string' ? document.createTextNode(c) : c);
+  }
+  return el;
+}
+
+const kbd = (k: string) => h('kbd', {}, k);
+
+export function howToPlay(): HTMLElement {
+  return h(
+    'div',
+    { class: 'howto' },
+    h('b', {}, '目標：'),
+    '3 分鐘內一起把枯萎的大地淨化到 70% 以上。',
+    h('br'),
+    kbd('W'), kbd('A'), kbd('S'), kbd('D'), ' 移動　',
+    h('b', {}, '左鍵'), ' 噴灑生命水（淨化地面＋打怪）',
+    h('br'),
+    kbd('Shift'), ' 在草地上潛入：跑得快、怪物看不見、快速補水　',
+    kbd('E'), ' 集滿後施放「生命綻放」',
+    h('br'),
+    h('b', {}, '小心：'),
+    '枯萎之巢會讓草地回長成枯土，還會生出怪物。拆掉它，那一區就安全了！',
+  );
+}
+
+export class Screens {
+  private root = document.getElementById('ui')!;
+  private toastEl = document.getElementById('toast')!;
+  private toastTimer = 0;
+
+  private current: string | null = null;
+
+  /** 換上新畫面；同一種畫面只是更新內容時不重播進場動畫。 */
+  private mount(node: HTMLElement | null, dim = false, kind: string | null = null) {
+    if (node && kind && kind === this.current) node.classList.add('still');
+    this.current = node ? kind : null;
+    this.root.replaceChildren(...(node ? [node] : []));
+    this.root.classList.toggle('dim', dim);
+  }
+
+  hide() {
+    this.mount(null);
+  }
+
+  toast(text: string, ms = 3500) {
+    this.toastEl.textContent = text;
+    this.toastEl.classList.add('show');
+    clearTimeout(this.toastTimer);
+    this.toastTimer = window.setTimeout(() => this.toastEl.classList.remove('show'), ms);
+  }
+
+  title(opts: {
+    name: string;
+    room: string | null;
+    onCreate: (name: string) => void;
+    onJoin: (name: string, code: string) => void;
+  }) {
+    const nameInput = h('input', { type: 'text', maxlength: '12', placeholder: '你的暱稱', value: opts.name, autocomplete: 'off' });
+    const codeInput = h('input', { type: 'text', class: 'code', maxlength: '40', placeholder: '輸入 6 碼房號', value: opts.room ?? '', autocomplete: 'off' });
+    const nameOf = () => nameInput.value.trim();
+    const needName = () => {
+      if (nameOf()) return false;
+      this.toast('先取個暱稱吧！');
+      nameInput.focus();
+      return true;
+    };
+    const create = h('button', { type: 'button', onclick: () => !needName() && opts.onCreate(nameOf()) }, '建立房間');
+    const join = h('button', { type: 'button', class: 'pink', onclick: () => !needName() && opts.onJoin(nameOf(), codeInput.value) }, opts.room ? `加入房間 ${opts.room}` : '加入房間');
+    codeInput.addEventListener('keydown', (e) => e.key === 'Enter' && join.click());
+    nameInput.addEventListener('keydown', (e) => e.key === 'Enter' && (opts.room ? join : create).click());
+
+    const card = h(
+      'div',
+      { class: 'card' },
+      h('div', { class: 'logo' }, h('h1', {}, '綻放'), h('div', { class: 'en' }, 'BLOOM'), h('div', { class: 'tag' }, '一起把枯萎的大地，噴成一片花海。')),
+      h('label', {}, '暱稱'),
+      nameInput,
+      opts.room ? null : h('div', { class: 'row' }, create),
+      h('div', { class: 'divider' }, opts.room ? '朋友邀請你加入' : '或是加入朋友的房間'),
+      codeInput,
+      h('div', { class: 'row' }, join),
+      opts.room ? h('div', { class: 'row' }, h('button', { type: 'button', class: 'secondary small', onclick: () => !needName() && opts.onCreate(nameOf()) }, '改成自己建立房間')) : null,
+      howToPlay(),
+      h('div', { class: 'footer' }, '1–4 人線上合作・瀏覽器直接連線'),
+    );
+    this.mount(card, false, 'title');
+    (opts.room && opts.name ? join : nameInput).focus();
+  }
+
+  connecting(text: string, onCancel: () => void) {
+    this.mount(
+      h(
+        'div',
+        { class: 'card' },
+        h('div', { class: 'spinner' }),
+        h('div', { class: 'waiting' }, text),
+        h('div', { class: 'row' }, h('button', { type: 'button', class: 'secondary', onclick: onCancel }, '取消')),
+      ),
+    );
+  }
+
+  lobby(opts: {
+    code: string;
+    players: PlayerSlot[];
+    selfId: string | null;
+    hostId: string;
+    isHost: boolean;
+    onStart: () => void;
+    onLeave: () => void;
+    onCopyCode: () => void;
+    onCopyLink: () => void;
+  }) {
+    const list = h('ul', { class: 'players' });
+    for (let i = 0; i < 4; i++) {
+      const p = opts.players[i];
+      if (!p) {
+        list.append(h('li', { class: 'empty' }, '等待園丁加入…'));
+        continue;
+      }
+      const dot = h('span', { class: 'dot' });
+      dot.style.background = PLAYER_COLORS[p.color % 4];
+      list.append(
+        h(
+          'li',
+          {},
+          dot,
+          h('span', {}, p.name),
+          p.id === opts.selfId ? h('span', { class: 'you' }, '（你）') : null,
+          p.id === opts.hostId ? h('span', { class: 'badge' }, '房主') : null,
+        ),
+      );
+    }
+    const actions = opts.isHost
+      ? h(
+          'div',
+          { class: 'row' },
+          h('button', { type: 'button', class: 'secondary', onclick: opts.onLeave }, '解散房間'),
+          h('button', { type: 'button', onclick: opts.onStart }, opts.players.length === 1 ? '一個人開始' : `開始（${opts.players.length} 人）`),
+        )
+      : h(
+          'div',
+          {},
+          h('div', { class: 'waiting' }, '等待房主開始遊戲…'),
+          h('div', { class: 'row' }, h('button', { type: 'button', class: 'secondary', onclick: opts.onLeave }, '離開房間')),
+        );
+    this.mount(
+      h(
+        'div',
+        { class: 'card wide' },
+        h('h2', {}, '大廳'),
+        h(
+          'div',
+          { class: 'room-code' },
+          h('div', {}, h('div', { class: 'label' }, '房號（告訴朋友，或分享連結）'), h('div', { class: 'value' }, opts.code)),
+          h(
+            'div',
+            { class: 'actions' },
+            h('button', { type: 'button', class: 'secondary small', onclick: opts.onCopyCode }, '複製房號'),
+            h('button', { type: 'button', class: 'small', onclick: opts.onCopyLink }, '複製邀請連結'),
+          ),
+        ),
+        list,
+        actions,
+        howToPlay(),
+      ),
+      false,
+      'lobby',
+    );
+  }
+
+  results(opts: {
+    result: MatchResult;
+    selfId: string | null;
+    note: string | null;
+    againLabel: string;
+    onAgain: () => void;
+    onLeave: () => void;
+  }) {
+    const r = opts.result;
+    const stars = h('div', { class: 'stars' });
+    for (let i = 0; i < 3; i++) stars.append(h('span', { class: i < r.stars ? 'on' : 'off' }, '★'));
+
+    const best = (f: (s: MatchResult['players'][number]['stats']) => number) => {
+      const max = Math.max(...r.players.map((p) => f(p.stats)));
+      return max > 0 ? max : Infinity;
+    };
+    const topPurify = best((s) => s.purified);
+    const topKills = best((s) => s.kills);
+    const topNest = best((s) => s.nestDamage);
+
+    const table = h(
+      'table',
+      { class: 'stats' },
+      h('tr', {}, h('th', {}, '園丁'), h('th', {}, '淨化面積'), h('th', {}, '擊倒怪物'), h('th', {}, '巢穴傷害'), h('th', {}, '倒地')),
+    );
+    for (const p of r.players) {
+      const dot = h('span', { class: 'dot' });
+      dot.style.cssText = `width:16px;height:16px;border-radius:50%;display:inline-block;background:${PLAYER_COLORS[p.color % 4]}`;
+      const awards: string[] = [];
+      if (p.stats.purified === topPurify) awards.push('播種達人');
+      if (p.stats.kills === topKills) awards.push('除蟲高手');
+      if (p.stats.nestDamage === topNest) awards.push('拆巢王');
+      table.append(
+        h(
+          'tr',
+          {},
+          h('td', {}, h('span', { class: 'name' }, dot, p.name, p.id === opts.selfId ? '（你）' : '', ...awards.map((a) => h('span', { class: 'award' }, a)))),
+          h('td', {}, `${p.stats.purified} 格`),
+          h('td', {}, String(p.stats.kills)),
+          h('td', {}, String(Math.round(p.stats.nestDamage))),
+          h('td', {}, String(p.stats.downs)),
+        ),
+      );
+    }
+    this.mount(
+      h(
+        'div',
+        { class: 'card wide' },
+        h(
+          'div',
+          { class: 'result-head' },
+          h('p', { class: `verdict ${r.cleared ? 'win' : 'lose'}` }, r.cleared ? '大地綻放了！' : '還差一點點…'),
+          stars,
+          h('div', { class: 'coverage' }, '淨化率 ', h('b', {}, `${(r.coverage * 100).toFixed(1)}%`), r.cleared ? '' : '（過關需要 70%）'),
+        ),
+        table,
+        opts.note ? h('div', { class: 'note' }, opts.note) : null,
+        h(
+          'div',
+          { class: 'row' },
+          h('button', { type: 'button', class: 'secondary', onclick: opts.onLeave }, '離開'),
+          h('button', { type: 'button', onclick: opts.onAgain }, opts.againLabel),
+        ),
+      ),
+      true,
+      'results',
+    );
+  }
+}

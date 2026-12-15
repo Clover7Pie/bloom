@@ -1,0 +1,219 @@
+import { describe, expect, it } from 'vitest';
+import { CONFIG } from '../config';
+import { IDLE_INPUT, type PlayerInput } from '../sim/types';
+import { ClientSession } from './client';
+import { HostSession } from './host';
+import { MemoryNetwork, type Link } from './transport';
+
+function setup(clientNames: string[] = ['小明']) {
+  const net = new MemoryNetwork();
+  const endpoint = net.listen();
+  const host = new HostSession(endpoint, '房主', { seed: 42 });
+  const clients = clientNames.map((n) => new ClientSession(net.connect(endpoint), n));
+  net.flush();
+  return { net, endpoint, host, clients };
+}
+
+const move = (p: Partial<PlayerInput>): PlayerInput => ({ ...IDLE_INPUT, ...p });
+
+/** 一次網路往返：客戶端送輸入 → 房主模擬一格 → 快照送回。 */
+function tickAll(net: MemoryNetwork, host: HostSession, clients: ClientSession[], inputs: Partial<PlayerInput>[] = []) {
+  clients.forEach((c, i) => c.tick(move(inputs[i] ?? {})));
+  net.flush();
+  host.tick(IDLE_INPUT);
+  net.flush();
+}
+
+describe('大廳', () => {
+  it('玩家加入後，房主和所有人看到同一份名單，每人顏色不同', () => {
+    const { host, clients } = setup(['小明', '小華']);
+    expect(host.lobby.map((p) => p.name)).toEqual(['房主', '小明', '小華']);
+    for (const c of clients) {
+      expect(c.phase).toBe('lobby');
+      expect(c.lobby).toEqual(host.lobby);
+    }
+    expect(new Set(host.lobby.map((p) => p.color)).size).toBe(3);
+    expect(clients[1].selfId).toBe(host.lobby[2].id);
+  });
+
+  it('滿 4 人後再加入會被拒絕', () => {
+    const { clients } = setup(['一', '二', '三', '四']);
+    expect(clients.slice(0, 3).every((c) => c.phase === 'lobby')).toBe(true);
+    expect(clients[3].phase).toBe('closed');
+    expect(clients[3].closedReason).toBe('full');
+  });
+
+  it('遊戲進行中不能加入', () => {
+    const { net, endpoint, host } = setup();
+    host.start();
+    const late = new ClientSession(net.connect(endpoint), '遲到');
+    net.flush();
+    expect(late.phase).toBe('closed');
+    expect(late.closedReason).toBe('in-game');
+  });
+
+  it('客戶端離開大廳後，名單會更新', () => {
+    const { net, host, clients } = setup(['小明', '小華']);
+    clients[0].close();
+    net.flush();
+    expect(host.lobby.map((p) => p.name)).toEqual(['房主', '小華']);
+    expect(clients[1].lobby.map((p) => p.name)).toEqual(['房主', '小華']);
+  });
+});
+
+describe('對局同步', () => {
+  it('房主開始後，所有客戶端進入對局，初始地面與房主一致', () => {
+    const { net, host, clients } = setup(['小明']);
+    host.start();
+    net.flush();
+    const c = clients[0];
+    expect(c.phase).toBe('playing');
+    expect(Array.from(c.ground!.cells)).toEqual(Array.from(host.game!.ground.cells));
+    expect(c.view(0)!.players.map((p) => p.name)).toEqual(['房主', '小明']);
+  });
+
+  it('客戶端的輸入會進到房主的模擬，預測位置與房主一致', () => {
+    const { net, host, clients } = setup(['小明']);
+    host.start();
+    net.flush();
+    const c = clients[0];
+    const hostPlayer = () => host.game!.players.find((p) => p.id === c.selfId)!;
+    const x0 = hostPlayer().x;
+    for (let i = 0; i < 20; i++) tickAll(net, host, clients, [{ mx: 1 }]);
+    expect(hostPlayer().x).toBeGreaterThan(x0 + 50);
+    const self = c.view(0)!.players.find((p) => p.id === c.selfId)!;
+    expect(self.x).toBeCloseTo(hostPlayer().x, 3);
+    expect(self.y).toBeCloseTo(hostPlayer().y, 3);
+  });
+
+  it('有延遲時客戶端會先預測移動，房主追上後兩邊一致', () => {
+    const { net, host, clients } = setup(['小明']);
+    host.start();
+    net.flush();
+    const c = clients[0];
+    const selfX = () => c.view(0)!.players.find((p) => p.id === c.selfId)!.x;
+    const x0 = selfX();
+    for (let i = 0; i < 5; i++) c.tick(move({ mx: 1 })); // 輸入還沒送到房主
+    expect(selfX()).toBeGreaterThan(x0 + 20);
+    net.flush();
+    for (let i = 0; i < 5; i++) host.tick(IDLE_INPUT);
+    net.flush();
+    const hp = host.game!.players.find((p) => p.id === c.selfId)!;
+    expect(selfX()).toBeCloseTo(hp.x, 3);
+  });
+
+  it('房主的地面變化會同步到客戶端', () => {
+    const { net, host, clients } = setup(['小明']);
+    host.start();
+    net.flush();
+    for (let i = 0; i < 45; i++) {
+      clients[0].tick(move({ fire: true, aim: -Math.PI / 2 }));
+      net.flush();
+      host.tick(move({ fire: true, aim: 0 }));
+      net.flush();
+    }
+    for (let i = 0; i < 10; i++) tickAll(net, host, clients);
+    const g = host.game!.ground;
+    expect(g.purifiedCount).toBeGreaterThan(200);
+    expect(Array.from(clients[0].ground!.cells)).toEqual(Array.from(g.cells));
+  });
+
+  it('快照頻率約為每秒 20 次', () => {
+    const { net, host, clients } = setup(['小明']);
+    host.start();
+    net.flush();
+    let snaps = 0;
+    clients[0].onSnapshot = () => snaps++;
+    for (let i = 0; i < CONFIG.tickRate; i++) {
+      host.tick(IDLE_INPUT);
+      net.flush();
+    }
+    expect(snaps).toBe(CONFIG.snapshotRate);
+  });
+
+  it('客戶端在對局中斷線，房主把他的角色移除，遊戲繼續', () => {
+    const { net, host, clients } = setup(['小明', '小華']);
+    host.start();
+    net.flush();
+    clients[0].close();
+    net.flush();
+    host.tick(IDLE_INPUT);
+    net.flush();
+    expect(host.game!.players.map((p) => p.name)).toEqual(['房主', '小華']);
+    expect(host.phase).toBe('playing');
+    expect(clients[1].view(0)!.players.map((p) => p.name)).toEqual(['房主', '小華']);
+  });
+
+  it('房主斷線，客戶端回到主選單並得知房主離開', () => {
+    const { net, host, clients } = setup(['小明']);
+    host.start();
+    net.flush();
+    host.close();
+    net.flush();
+    expect(clients[0].phase).toBe('closed');
+    expect(clients[0].closedReason).toBe('host-left');
+  });
+});
+
+describe('結算', () => {
+  it('時間到後所有人收到同一份結算，房主可以帶大家回大廳再來一場', () => {
+    const { net, host, clients } = setup(['小明']);
+    host.start();
+    net.flush();
+    host.game!.timeLeft = 0.05;
+    for (let i = 0; i < 3; i++) tickAll(net, host, clients);
+    expect(host.phase).toBe('results');
+    expect(clients[0].phase).toBe('results');
+    expect(clients[0].result).toEqual(host.result);
+    expect(clients[0].result!.players.map((p) => p.name)).toEqual(['房主', '小明']);
+
+    host.backToLobby();
+    net.flush();
+    expect(host.phase).toBe('lobby');
+    expect(clients[0].phase).toBe('lobby');
+    host.start();
+    net.flush();
+    expect(clients[0].phase).toBe('playing');
+  });
+});
+
+describe('不可信的客戶端訊息', () => {
+  it('格式錯誤或數值異常的輸入不會弄壞房主的模擬', () => {
+    const net = new MemoryNetwork();
+    const endpoint = net.listen();
+    const host = new HostSession(endpoint, '房主', { seed: 1 });
+    const evil: Link = net.connect(endpoint);
+    evil.send({ t: 'hello', name: { x: 1 } });
+    net.flush();
+    host.start();
+    net.flush();
+    const bad = [null, 42, { t: 'input' }, { t: 'input', i: null }, { t: 'input', i: { mx: NaN, my: 'x', aim: Infinity, seq: 'z', fire: 1 } }];
+    expect(() => {
+      for (const m of bad) evil.send(m);
+      net.flush();
+      for (let i = 0; i < 10; i++) host.tick(IDLE_INPUT);
+    }).not.toThrow();
+    const p = host.game!.players.find((x) => x.id !== 'h')!;
+    expect(p.name).toBe('園丁');
+    expect(Number.isFinite(p.x) && Number.isFinite(p.y)).toBe(true);
+    expect(Number.isFinite(p.lastSeq)).toBe(true);
+  });
+});
+
+describe('結算中有人離開', () => {
+  it('其他客戶端仍停在結算階段，直到房主真的回到大廳', () => {
+    const { net, host, clients } = setup(['小明', '小華']);
+    host.start();
+    net.flush();
+    host.game!.timeLeft = 0.05;
+    for (let i = 0; i < 3; i++) tickAll(net, host, clients);
+    clients[0].close();
+    net.flush();
+    expect(host.phase).toBe('results');
+    expect(clients[1].phase).toBe('results');
+    expect(clients[1].lobby.map((p) => p.name)).toEqual(['房主', '小華']);
+    host.backToLobby();
+    net.flush();
+    expect(clients[1].phase).toBe('lobby');
+  });
+});
