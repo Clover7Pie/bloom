@@ -1,0 +1,109 @@
+// 共用的戰鬥規則：淨化歸屬與集氣、對怪物與巢穴造成傷害、玩家受傷。
+// 模擬主迴圈與各武器的行為都透過這裡改變遊戲狀態。
+import { CONFIG, WEAPONS } from '../config';
+import { PURIFIED } from './ground';
+import type { Circle } from './movement';
+import type { Enemy, GameState, Nest, Player } from './types';
+
+export function playerById(state: GameState, id: string): Player | undefined {
+  return state.players.find((p) => p.id === id);
+}
+
+/**
+ * 以 ownerId 的名義淨化一個圓。淨化的格數記入擁有者的淨化統計；
+ * fromUlt = true 代表這次淨化是大絕產生的，不集氣。
+ */
+export function purifyBy(state: GameState, ownerId: string, x: number, y: number, r: number, fromUlt = false): number {
+  const n = state.ground.paint(x, y, r, PURIFIED);
+  if (n === 0) return 0;
+  const owner = playerById(state, ownerId);
+  if (!owner) return n;
+  owner.stats.purified += n;
+  if (!fromUlt) owner.ult = Math.min(1, owner.ult + n / WEAPONS[owner.weapon].ultCells);
+  return n;
+}
+
+/** 沿著線段每隔一段距離淨化一個圓（水柱、洪流、路徑用）。 */
+export function purifyLine(
+  state: GameState,
+  ownerId: string,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  r: number,
+  fromUlt = false,
+): number {
+  const len = Math.hypot(x1 - x0, y1 - y0);
+  const stepLen = Math.max(4, r * 0.8);
+  const n = Math.max(1, Math.ceil(len / stepLen));
+  let total = 0;
+  for (let i = 0; i <= n; i++) {
+    const t = i / n;
+    total += purifyBy(state, ownerId, x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, r, fromUlt);
+  }
+  return total;
+}
+
+export function enemyRadius(e: Enemy): number {
+  return e.kind === 'bug' ? CONFIG.bugRadius : CONFIG.spitterRadius;
+}
+
+export function nestSolids(state: GameState): Circle[] {
+  return state.nests.filter((n) => n.alive).map((n) => ({ x: n.x, y: n.y, r: CONFIG.nestRadius }));
+}
+
+export function damageNest(state: GameState, n: Nest, amount: number, byId: string) {
+  if (!n.alive) return;
+  const dealt = Math.min(n.hp, amount);
+  n.hp -= dealt;
+  const by = playerById(state, byId);
+  if (by) by.stats.nestDamage += dealt;
+  if (n.hp <= 0) {
+    n.alive = false;
+    purifyBy(state, byId, n.x, n.y, CONFIG.nestBurstRadius); // 拆巢的爆發淨化照常集氣
+    state.events.push({ type: 'nestDestroyed', x: n.x, y: n.y });
+  }
+}
+
+export function damageEnemy(state: GameState, e: Enemy, amount: number, byId: string) {
+  if (e.hp <= 0) return;
+  e.hp -= amount;
+  if (e.hp > 0) return;
+  state.enemies = state.enemies.filter((x) => x !== e);
+  const by = playerById(state, byId);
+  if (by) by.stats.kills++;
+  state.events.push({ type: 'enemyKilled', x: e.x, y: e.y, kind: e.kind });
+}
+
+/** 把怪物往 (dx, dy) 方向推，力道 = 推開速度。 */
+export function knockEnemy(e: Enemy, dx: number, dy: number, speed: number) {
+  const d = Math.hypot(dx, dy);
+  if (d < 0.01) return;
+  e.vx += (dx / d) * speed;
+  e.vy += (dy / d) * speed;
+}
+
+/** 線段 (x0,y0)→(x1,y1) 與點的最短距離。 */
+export function distToSegment(px: number, py: number, x0: number, y0: number, x1: number, y1: number): number {
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  const len2 = dx * dx + dy * dy;
+  const t = len2 > 0 ? Math.max(0, Math.min(1, ((px - x0) * dx + (py - y0) * dy) / len2)) : 0;
+  return Math.hypot(px - (x0 + dx * t), py - (y0 + dy * t));
+}
+
+export function hurtPlayer(state: GameState, p: Player, amount: number) {
+  if (p.downed) return;
+  p.hp -= amount;
+  p.sinceHurt = 0;
+  state.events.push({ type: 'playerHurt', id: p.id });
+  if (p.hp > 0) return;
+  p.hp = 0;
+  p.downed = true;
+  p.submerged = false;
+  p.spraying = false;
+  p.respawnTimer = CONFIG.respawnTime;
+  p.stats.downs++;
+  state.events.push({ type: 'playerDown', id: p.id, x: p.x, y: p.y });
+}

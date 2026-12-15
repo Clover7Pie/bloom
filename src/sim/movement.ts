@@ -71,15 +71,18 @@ export function resolveCircle(pos: { x: number; y: number }, r: number, map: Map
   return hit;
 }
 
-/** 依輸入移動玩家一格，並更新潛入狀態。 */
-export function movePlayer(m: Mover, input: MoveInput, ground: Ground, map: MapDef, solids: Circle[], dt: number): void {
+/**
+ * 依輸入移動玩家一格，並更新潛入狀態。
+ * speedMul = 武器與強化效果的移速倍率；潛入的速度所有武器都一樣，不受影響。
+ */
+export function movePlayer(m: Mover, input: MoveInput, ground: Ground, map: MapDef, solids: Circle[], dt: number, speedMul = 1): void {
   if (m.downed) {
     m.submerged = false;
     return;
   }
   const onGreen = ground.at(m.x, m.y) === PURIFIED;
   m.submerged = input.sub && onGreen;
-  const speed = m.submerged ? CONFIG.speedSubmerged : onGreen ? CONFIG.speedNormal : CONFIG.speedWithered;
+  const speed = m.submerged ? CONFIG.speedSubmerged : (onGreen ? CONFIG.speedNormal : CONFIG.speedWithered) * speedMul;
 
   let { mx, my } = input;
   const len = Math.hypot(mx, my);

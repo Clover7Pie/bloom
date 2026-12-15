@@ -96,6 +96,148 @@ export const CONFIG = {
 
 export type Config = typeof CONFIG;
 
+// ── 武器 ──
+// 每把武器的共通欄位 + 主武器（fire）與大絕（ult）各自的參數。數值都是起始值，試玩後在這裡調。
+
+export const WEAPON_IDS = ['can', 'hose', 'seeder', 'mister', 'jet', 'spritzer', 'balloon', 'drill', 'dew', 'blower'] as const;
+export type WeaponId = (typeof WEAPON_IDS)[number];
+export type WeaponRole = '全能' | '淨化' | '戰鬥' | '攻城' | '輔助';
+
+export interface WeaponInfo {
+  name: string;
+  role: WeaponRole;
+  fireDesc: string;
+  ultName: string;
+  ultDesc: string;
+  ultCells: number; // 淨化多少格集滿大絕
+  waterMax: number;
+  speedMul: number; // 未潛入時的移速倍率
+  castRange: number; // 指向型大絕的最遠施放距離；0 = 不是指向型
+}
+
+export const DEFAULT_WEAPON: WeaponId = 'can';
+
+export const WEAPONS = {
+  can: {
+    name: '噴壺',
+    role: '全能',
+    fireDesc: '扇形噴灑生命水，什麼都會一點。',
+    ultName: '生命綻放',
+    ultDesc: '以自己為中心大範圍淨化，震退並打傷怪物，也傷到巢穴。',
+    ultCells: CONFIG.ultCellsToCharge,
+    waterMax: CONFIG.waterMax,
+    speedMul: 1,
+    castRange: 0,
+  },
+  hose: {
+    name: '澆花水管',
+    role: '淨化',
+    fireDesc: '連續水柱沿直線淨化，轉向時會慢半拍。',
+    ultName: '大地脈流',
+    ultDesc: '朝瞄準方向衝出一道長長的洪流，淨化整條路並推開怪物。',
+    ultCells: 1000,
+    waterMax: 100,
+    speedMul: 1,
+    castRange: 0,
+  },
+  seeder: {
+    name: '播種推車',
+    role: '淨化',
+    fireDesc: '在腳邊撒種，走到哪淨化到哪；跑得比較快。',
+    ultName: '花海疾走',
+    ultDesc: '8 秒內飛快奔跑，留下一條寬闊的花海，撞飛擋路的怪物。',
+    ultCells: 1100,
+    waterMax: 100,
+    speedMul: 1.15,
+    castRange: 0,
+  },
+  mister: {
+    name: '霧化噴頭',
+    role: '淨化',
+    fireDesc: '短距離、寬角度的水霧，快速淨化身邊一大片。',
+    ultName: '晨霧',
+    ultDesc: '在指定位置放下一片霧：地面慢慢淨化、怪物減速，霧裡的隊友不會被看見。',
+    ultCells: 1000,
+    waterMax: 100,
+    speedMul: 1,
+    castRange: 420,
+  },
+  jet: {
+    name: '高壓水槍',
+    role: '戰鬥',
+    fireDesc: '遠距離高傷害的單發水彈，可以穿透一隻怪。',
+    ultName: '激流穿透',
+    ultDesc: '6 秒內射速加倍，每發穿透所有怪物，命中處爆出一圈淨化。',
+    ultCells: 800,
+    waterMax: 100,
+    speedMul: 1,
+    castRange: 0,
+  },
+  spritzer: {
+    name: '連發噴瓶',
+    role: '戰鬥',
+    fireDesc: '高射速連射、散布大；跑得比較快。',
+    ultName: '向日葵哨兵',
+    ultDesc: '種下一株向日葵炮塔，自動攻擊怪物、淨化周圍，還會吸引怪物。',
+    ultCells: 900,
+    waterMax: 100,
+    speedMul: 1.1,
+    castRange: 380,
+  },
+  balloon: {
+    name: '水球投擲器',
+    role: '攻城',
+    fireDesc: '把水球丟到滑鼠位置，落地範圍傷害；打巢穴特別痛。',
+    ultName: '豪雨轟炸',
+    ultDesc: '在指定位置降下一陣水球雨，大範圍轟炸 3 秒。',
+    ultCells: 1100,
+    waterMax: 100,
+    speedMul: 1,
+    castRange: 450,
+  },
+  drill: {
+    name: '鑽根機',
+    role: '攻城',
+    fireDesc: '很短的水柱，貼著巢穴猛鑽；水多但走得慢。',
+    ultName: '深根穿刺',
+    ultDesc: '衝刺出去，途中無敵；撞到巢穴造成重創並讓它停擺 8 秒。',
+    ultCells: 1000,
+    waterMax: 130,
+    speedMul: 0.9,
+    castRange: 0,
+  },
+  dew: {
+    name: '露珠瓶',
+    role: '輔助',
+    fireDesc: '慢速大水泡：打到隊友回血補水，打到怪物讓牠減速。',
+    ultName: '甘霖',
+    ultDesc: '不分距離，全隊回滿血和水，倒地的隊友立刻原地復活。',
+    ultCells: 1200,
+    waterMax: 100,
+    speedMul: 1,
+    castRange: 0,
+  },
+  blower: {
+    name: '吹葉機',
+    role: '輔助',
+    fireDesc: '錐形強風把怪物推開，還能吹散空中的孢子。',
+    ultName: '藤蔓牢籠',
+    ultDesc: '在指定位置用藤蔓定身所有怪物 5 秒，牠們受到的傷害增加，巢穴也不生怪。',
+    ultCells: 900,
+    waterMax: 100,
+    speedMul: 1,
+    castRange: 420,
+  },
+} as const satisfies Record<WeaponId, WeaponInfo>;
+
+export function isWeaponId(v: unknown): v is WeaponId {
+  return typeof v === 'string' && (WEAPON_IDS as readonly string[]).includes(v);
+}
+
+export function weaponInfo(id: WeaponId): WeaponInfo {
+  return WEAPONS[id];
+}
+
 export function difficultyFor(playerCount: number) {
   const i = Math.max(1, Math.min(CONFIG.difficulty.length, playerCount)) - 1;
   return CONFIG.difficulty[i];

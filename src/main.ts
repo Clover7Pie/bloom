@@ -3,7 +3,7 @@ import { AudioEngine } from './client/audio';
 import { Hud } from './client/hud';
 import { InputController } from './client/input';
 import { Renderer } from './client/renderer';
-import { CONFIG } from './config';
+import { CONFIG, DEFAULT_WEAPON, isWeaponId, type WeaponId } from './config';
 import { ClientSession } from './net/client';
 import { HostSession } from './net/host';
 import { hostRoom, joinRoom, PeerError } from './net/peerTransport';
@@ -53,6 +53,12 @@ function rememberName(name: string) {
   localStorage.setItem('bloom-name', name.slice(0, 12));
 }
 
+/** 上次選的武器；第一次預設噴壺。 */
+function savedWeapon(): WeaponId {
+  const w = localStorage.getItem('bloom-weapon');
+  return isWeaponId(w) ? w : DEFAULT_WEAPON;
+}
+
 function inviteLink(code: string) {
   return `${location.origin}${location.pathname}?room=${code}`;
 }
@@ -96,7 +102,9 @@ async function createRoom(name: string) {
     if (token !== connectToken) return endpoint.close();
     roomCode = code;
     setUrlRoom(null);
-    attach(new HostSession(endpoint, name));
+    const host = new HostSession(endpoint, name);
+    host.pickWeapon(savedWeapon());
+    attach(host);
   } catch (e) {
     if (token === connectToken) showTitle(errorText(e));
   }
@@ -121,7 +129,7 @@ async function joinRoomFlow(name: string, raw: string) {
     if (token !== connectToken) return link.close();
     roomCode = code;
     setUrlRoom(code);
-    attach(new ClientSession(link, name));
+    attach(new ClientSession(link, name, undefined, savedWeapon()));
   } catch (e) {
     if (token === connectToken) showTitle(errorText(e));
   }
@@ -209,6 +217,11 @@ function showLobby(s: GameSession) {
     onLeave: leave,
     onCopyCode: () => copy(roomCode, '已複製房號！'),
     onCopyLink: () => copy(inviteLink(roomCode), '已複製邀請連結！'),
+    onPick: (w) => {
+      audio.click();
+      localStorage.setItem('bloom-weapon', w);
+      s.pickWeapon(w);
+    },
   });
 }
 
@@ -265,7 +278,7 @@ ticker.onmessage = () => {
 function fixedTick() {
   const s = session;
   if (!s || s.phase !== 'playing') return;
-  const inp = input.sample(selfScreen);
+  const inp = input.sample(selfScreen, renderer.scale);
   if (inp.fire && lastSelf && !lastSelf.submerged && !lastSelf.downed && lastSelf.water < CONFIG.waterPerDroplet) hud.noteDry();
   s.tick(inp);
   // 分頁在背景時不會繪製：照樣更新地面圖層，事件直接丟掉，避免切回來時一次爆發

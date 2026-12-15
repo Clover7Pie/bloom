@@ -61,6 +61,84 @@ describe('大廳', () => {
   });
 });
 
+describe('選武器', () => {
+  it('客戶端在大廳選武器，房主和所有人看到同一份選擇；開局後每個人拿到自己選的武器', () => {
+    const { net, host, clients } = setup(['小明', '小華']);
+    expect(host.lobby.every((p) => p.weapon === 'can')).toBe(true);
+    clients[0].pickWeapon('drill');
+    host.pickWeapon('jet');
+    net.flush();
+    expect(host.lobby.map((p) => p.weapon)).toEqual(['jet', 'drill', 'can']);
+    for (const c of clients) expect(c.lobby).toEqual(host.lobby);
+    host.start();
+    net.flush();
+    expect(host.game!.players.map((p) => p.weapon)).toEqual(['jet', 'drill', 'can']);
+    expect(clients[1].view(0)!.players.map((p) => p.weapon)).toEqual(['jet', 'drill', 'can']);
+  });
+
+  it('加入時就可以帶著上次選的武器', () => {
+    const net = new MemoryNetwork();
+    const endpoint = net.listen();
+    const host = new HostSession(endpoint, '房主', { seed: 1 });
+    new ClientSession(net.connect(endpoint), '小明', undefined, 'hose');
+    net.flush();
+    expect(host.lobby[1].weapon).toBe('hose');
+  });
+
+  it('不合法的武器代號、或不在大廳時送來的選擇，都會被忽略', () => {
+    const net = new MemoryNetwork();
+    const endpoint = net.listen();
+    const host = new HostSession(endpoint, '房主', { seed: 1 });
+    const evil: Link = net.connect(endpoint);
+    evil.send({ t: 'hello', name: '壞人', w: 'laser' });
+    net.flush();
+    expect(host.lobby[1].weapon).toBe('can');
+    for (const w of ['laser', 42, null, { x: 1 }, '__proto__']) evil.send({ t: 'pick', w });
+    net.flush();
+    expect(host.lobby[1].weapon).toBe('can');
+    host.start();
+    evil.send({ t: 'pick', w: 'drill' });
+    net.flush();
+    expect(host.lobby[1].weapon).toBe('can');
+    expect(host.game!.players[1].weapon).toBe('can');
+  });
+
+  it('回到大廳再開下一場時，武器選擇保留', () => {
+    const { net, host, clients } = setup(['小明']);
+    clients[0].pickWeapon('balloon');
+    net.flush();
+    host.start();
+    net.flush();
+    host.game!.timeLeft = 0.05;
+    for (let i = 0; i < 3; i++) tickAll(net, host, clients);
+    expect(clients[0].result!.players[1].weapon).toBe('balloon');
+    host.backToLobby();
+    net.flush();
+    expect(clients[0].lobby[1].weapon).toBe('balloon');
+    host.start();
+    net.flush();
+    expect(host.game!.players[1].weapon).toBe('balloon');
+  });
+
+  it('拿移速不同的武器時，客戶端預測的位置和房主一致', () => {
+    const { net, host, clients } = setup(['小明']);
+    clients[0].pickWeapon('drill');
+    net.flush();
+    host.start();
+    net.flush();
+    const c = clients[0];
+    const selfX = () => c.view(0)!.players.find((p) => p.id === c.selfId)!.x;
+    for (let i = 0; i < 5; i++) c.tick(move({ mx: 1 }));
+    const predicted = selfX();
+    net.flush();
+    for (let i = 0; i < 5; i++) host.tick(IDLE_INPUT);
+    net.flush();
+    const hp = host.game!.players.find((p) => p.id === c.selfId)!;
+    expect(predicted).toBeCloseTo(hp.x, 3);
+    expect(selfX()).toBeCloseTo(hp.x, 3);
+  });
+});
+
 describe('對局同步', () => {
   it('房主開始後，所有客戶端進入對局，初始地面與房主一致', () => {
     const { net, host, clients } = setup(['小明']);

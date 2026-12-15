@@ -1,8 +1,9 @@
 // 客戶端會話：送輸入給房主、接收快照；自己的角色用預測，其他角色用內插。
-import { CONFIG } from '../config';
+import { CONFIG, type WeaponId } from '../config';
 import type { Ground } from '../sim/ground';
 import { movePlayer, type Circle, type Mover } from '../sim/movement';
 import { createGame } from '../sim/sim';
+import { speedMulOf } from '../sim/weapons';
 import type { GameEvent, GameState, MatchResult, PlayerInput, PlayerSlot } from '../sim/types';
 import { applyCellDiff, type HostMsg, type Snapshot } from './protocol';
 import type { Link } from './transport';
@@ -45,10 +46,23 @@ export class ClientSession implements GameSession {
     private link: Link,
     name: string,
     private clock: () => number = () => performance.now(),
+    weapon?: WeaponId,
   ) {
     link.onMessage((m) => this.receive(m as HostMsg));
     link.onClose(() => this.closed(this.closedReason ?? 'host-left'));
-    link.send({ t: 'hello', name });
+    link.send({ t: 'hello', name, w: weapon });
+  }
+
+  /** 在大廳選武器；房主確認後會隨大廳名單廣播回來。 */
+  pickWeapon(w: WeaponId) {
+    if (this.phase === 'closed') return;
+    this.link.send({ t: 'pick', w });
+  }
+
+  /** 自己目前的移速倍率（預測移動用）。 */
+  private speedMul(): number {
+    const self = this.mirror?.players.find((p) => p.id === this.selfId);
+    return self ? speedMulOf(self) : 1;
   }
 
   get ground(): Ground | null {
@@ -144,7 +158,8 @@ export class ClientSession implements GameSession {
     this.pending = this.pending.filter((i) => i.seq > me.seq);
     this.pred = { x: me.x, y: me.y, submerged: me.sub, downed: me.down };
     const solids = this.solids();
-    for (const input of this.pending) movePlayer(this.pred, input, this.mirror.ground, this.mirror.map, solids, 1 / CONFIG.tickRate);
+    const mul = this.speedMul();
+    for (const input of this.pending) movePlayer(this.pred, input, this.mirror.ground, this.mirror.map, solids, 1 / CONFIG.tickRate, mul);
     // 把修正量記成視覺偏移，之後慢慢歸零，避免角色瞬移
     this.smoothX += beforeX - this.pred.x;
     this.smoothY += beforeY - this.pred.y;
@@ -157,7 +172,7 @@ export class ClientSession implements GameSession {
     this.lastInput = i;
     this.link.send({ t: 'input', i });
     this.pending.push(i);
-    movePlayer(this.pred, i, this.mirror.ground, this.mirror.map, this.solids(), 1 / CONFIG.tickRate);
+    movePlayer(this.pred, i, this.mirror.ground, this.mirror.map, this.solids(), 1 / CONFIG.tickRate, this.speedMul());
   }
 
   view(nowMs: number): View | null {
@@ -180,12 +195,13 @@ export class ClientSession implements GameSession {
     } else {
       const lerp = this.interpolator(nowMs);
       players = latest.players.map((sp) => {
-        const slot = slotOf(sp.id) ?? { id: sp.id, name: '?', color: 0 };
+        const slot = slotOf(sp.id) ?? { id: sp.id, name: '?', color: 0, weapon: 'can' as const };
         const pos = lerp('p', sp.id, sp.x, sp.y);
         return {
           id: sp.id,
           name: slot.name,
           color: slot.color,
+          weapon: slot.weapon,
           x: pos.x,
           y: pos.y,
           aim: sp.aim,

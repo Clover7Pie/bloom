@@ -1,5 +1,5 @@
 // 房主與客戶端之間的訊息格式。PeerJS 用 JSON 序列化傳送。
-import { CONFIG } from '../config';
+import { CONFIG, type WeaponId } from '../config';
 import { PURIFIED, type Ground } from '../sim/ground';
 import type { EnemyKind, GameEvent, MatchResult, PlayerInput, PlayerSlot } from '../sim/types';
 
@@ -127,7 +127,7 @@ export interface Snapshot {
 
 export type RejectReason = 'full' | 'in-game';
 
-export type ClientMsg = { t: 'hello'; name: string } | { t: 'input'; i: PlayerInput };
+export type ClientMsg = { t: 'hello'; name: string; w?: WeaponId } | { t: 'input'; i: PlayerInput } | { t: 'pick'; w: WeaponId };
 
 export type HostMsg =
   | { t: 'welcome'; you: string }
@@ -141,6 +141,7 @@ export const round1 = (v: number) => Math.round(v * 10) / 10;
 
 const finite = (v: unknown, fallback = 0) => (typeof v === 'number' && Number.isFinite(v) ? v : fallback);
 const clamp1 = (v: number) => Math.max(-1, Math.min(1, v));
+const AIM_DIST_MAX = 4000;
 
 /** 把客戶端送來（不可信）的輸入整理成合法的 PlayerInput；格式不對回傳 null。 */
 export function sanitizeInput(raw: unknown): PlayerInput | null {
@@ -151,6 +152,7 @@ export function sanitizeInput(raw: unknown): PlayerInput | null {
     mx: clamp1(finite(r.mx)),
     my: clamp1(finite(r.my)),
     aim: finite(r.aim),
+    aimDist: Math.max(0, Math.min(AIM_DIST_MAX, finite(r.aimDist))),
     fire: r.fire === true,
     sub: r.sub === true,
     ult: r.ult === true,

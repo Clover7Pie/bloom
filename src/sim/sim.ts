@@ -1,8 +1,10 @@
-import { CONFIG, difficultyFor } from '../config';
-import { BLOCKED, Ground, PURIFIED, WITHERED } from './ground';
+import { CONFIG, difficultyFor, WEAPONS } from '../config';
+import { enemyRadius, hurtPlayer, nestSolids } from './combat';
+import { Ground, PURIFIED, WITHERED } from './ground';
 import { MAIN_MAP, type MapDef } from './map';
-import { movePlayer, resolveCircle, type Circle } from './movement';
+import { movePlayer, resolveCircle } from './movement';
 import { randRange } from './rng';
+import { castUlt, fireWeapon, speedMulOf, updateProjectiles, waterMaxOf } from './weapons';
 import {
   IDLE_INPUT,
   type Enemy,
@@ -78,7 +80,7 @@ function newPlayer(slot: PlayerSlot, at: { x: number; y: number }): Player {
     y: at.y,
     aim: 0,
     hp: CONFIG.maxHp,
-    water: CONFIG.waterMax,
+    water: WEAPONS[slot.weapon].waterMax,
     ult: 0,
     submerged: false,
     spraying: false,
@@ -100,7 +102,7 @@ export function step(state: GameState, inputs: Record<string, PlayerInput>): voi
   for (const p of state.players) updatePlayer(state, p, inputs[p.id] ?? IDLE_INPUT, dt);
   for (const n of state.nests) if (n.alive) updateNest(state, n, dt);
   for (const e of [...state.enemies]) updateEnemy(state, e, dt);
-  updateDroplets(state, dt);
+  updateProjectiles(state, dt);
   updateSpores(state, dt);
 
   state.timeLeft -= dt;
@@ -298,23 +300,6 @@ function updateSpores(state: GameState, dt: number) {
   state.spores = out;
 }
 
-// ── 玩家受傷與復活 ──
-
-function hurtPlayer(state: GameState, p: Player, amount: number) {
-  if (p.downed) return;
-  p.hp -= amount;
-  p.sinceHurt = 0;
-  state.events.push({ type: 'playerHurt', id: p.id });
-  if (p.hp > 0) return;
-  p.hp = 0;
-  p.downed = true;
-  p.submerged = false;
-  p.spraying = false;
-  p.respawnTimer = CONFIG.respawnTime;
-  p.stats.downs++;
-  state.events.push({ type: 'playerDown', id: p.id, x: p.x, y: p.y });
-}
-
 // ── 巢穴 ──
 
 function updateNest(state: GameState, n: Nest, dt: number) {
@@ -354,33 +339,6 @@ function spawnEnemy(state: GameState, n: Nest, kind: EnemyKind) {
   state.events.push({ type: 'enemySpawn', x: pos.x, y: pos.y });
 }
 
-function damageNest(state: GameState, n: Nest, amount: number, byId: string) {
-  if (!n.alive) return;
-  const dealt = Math.min(n.hp, amount);
-  n.hp -= dealt;
-  const by = state.players.find((p) => p.id === byId);
-  if (by) by.stats.nestDamage += dealt;
-  if (n.hp <= 0) {
-    n.alive = false;
-    purifyBy(state, byId, n.x, n.y, CONFIG.nestBurstRadius);
-    state.events.push({ type: 'nestDestroyed', x: n.x, y: n.y });
-  }
-}
-
-function damageEnemy(state: GameState, e: Enemy, amount: number, byId: string) {
-  if (e.hp <= 0) return;
-  e.hp -= amount;
-  if (e.hp > 0) return;
-  state.enemies = state.enemies.filter((x) => x !== e);
-  const by = state.players.find((p) => p.id === byId);
-  if (by) by.stats.kills++;
-  state.events.push({ type: 'enemyKilled', x: e.x, y: e.y, kind: e.kind });
-}
-
-export function enemyRadius(e: Enemy): number {
-  return e.kind === 'bug' ? CONFIG.bugRadius : CONFIG.spitterRadius;
-}
-
 function updatePlayer(state: GameState, p: Player, input: PlayerInput, dt: number) {
   p.aim = input.aim;
   p.lastSeq = Math.max(p.lastSeq, input.seq);
@@ -393,7 +351,7 @@ function updatePlayer(state: GameState, p: Player, input: PlayerInput, dt: numbe
     p.x = at.x;
     p.y = at.y;
     p.hp = CONFIG.maxHp;
-    p.water = CONFIG.waterMax;
+    p.water = waterMaxOf(p);
     p.downed = false;
     p.sinceHurt = 999;
     state.events.push({ type: 'playerRespawn', id: p.id });
@@ -403,73 +361,22 @@ function updatePlayer(state: GameState, p: Player, input: PlayerInput, dt: numbe
   p.sinceHurt += dt;
   if (p.sinceHurt >= CONFIG.regenDelay) p.hp = Math.min(CONFIG.maxHp, p.hp + CONFIG.regenPerSec * dt);
 
-  movePlayer(p, input, state.ground, state.map, nestSolids(state), dt);
-  if (input.ult && p.ult >= 1) castUlt(state, p);
+  movePlayer(p, input, state.ground, state.map, nestSolids(state), dt, speedMulOf(p));
+  if (input.ult && p.ult >= 1) castUlt(state, p, input);
 
+  const waterMax = waterMaxOf(p);
   if (p.submerged) {
     p.spraying = false;
     p.sprayCooldown = Math.max(0, p.sprayCooldown - dt);
-    p.water = Math.min(CONFIG.waterMax, p.water + CONFIG.waterRefillSubmerged * dt);
+    p.water = Math.min(waterMax, p.water + CONFIG.waterRefillSubmerged * dt);
     return;
   }
 
-  p.spraying = input.fire && p.water >= CONFIG.waterPerDroplet;
-  p.sprayCooldown -= dt;
-  if (p.spraying) {
-    while (p.sprayCooldown <= 0 && p.water >= CONFIG.waterPerDroplet) {
-      p.sprayCooldown += CONFIG.sprayInterval;
-      p.water -= CONFIG.waterPerDroplet;
-      const a = input.aim + randRange(state, -CONFIG.dropletSpread, CONFIG.dropletSpread);
-      const reach = CONFIG.sprayRange * randRange(state, CONFIG.dropletMinReach, 1);
-      state.droplets.push({
-        x: p.x + Math.cos(a) * CONFIG.playerRadius,
-        y: p.y + Math.sin(a) * CONFIG.playerRadius,
-        vx: Math.cos(a) * CONFIG.dropletSpeed,
-        vy: Math.sin(a) * CONFIG.dropletSpeed,
-        life: reach / CONFIG.dropletSpeed,
-        owner: p.id,
-      });
-    }
-  } else {
-    p.sprayCooldown = Math.max(0, p.sprayCooldown);
-    p.water = Math.min(CONFIG.waterMax, p.water + CONFIG.waterRefillIdle * dt);
+  p.spraying = input.fire && fireWeapon(state, p, input, dt);
+  if (!p.spraying) {
+    p.sprayCooldown = Math.max(0, p.sprayCooldown - dt);
+    p.water = Math.min(waterMax, p.water + CONFIG.waterRefillIdle * dt);
   }
-}
-
-export function nestSolids(state: GameState): Circle[] {
-  return state.nests.filter((n) => n.alive).map((n) => ({ x: n.x, y: n.y, r: CONFIG.nestRadius }));
-}
-
-function purifyBy(state: GameState, ownerId: string, x: number, y: number, r: number, chargeUlt = true) {
-  const n = state.ground.paint(x, y, r, PURIFIED);
-  if (n === 0) return;
-  const owner = state.players.find((p) => p.id === ownerId);
-  if (!owner) return;
-  owner.stats.purified += n;
-  if (chargeUlt) owner.ult = Math.min(1, owner.ult + n / CONFIG.ultCellsToCharge);
-}
-
-// ── 大絕 ──
-
-function castUlt(state: GameState, p: Player) {
-  p.ult = 0;
-  purifyBy(state, p.id, p.x, p.y, CONFIG.ultRadius, false);
-  for (const e of [...state.enemies]) {
-    const dx = e.x - p.x;
-    const dy = e.y - p.y;
-    const d = Math.hypot(dx, dy);
-    if (d > CONFIG.ultDamageRadius + enemyRadius(e)) continue;
-    const k = d > 0.01 ? CONFIG.ultKnockback / d : 0;
-    e.vx += dx * k;
-    e.vy += dy * k;
-    damageEnemy(state, e, CONFIG.ultDamage, p.id);
-  }
-  for (const n of state.nests) {
-    if (n.alive && Math.hypot(n.x - p.x, n.y - p.y) <= CONFIG.ultRadius + CONFIG.nestRadius) {
-      damageNest(state, n, CONFIG.ultNestDamage, p.id);
-    }
-  }
-  state.events.push({ type: 'ult', x: p.x, y: p.y, by: p.id });
 }
 
 // ── 計分 ──
@@ -490,46 +397,7 @@ function endMatch(state: GameState) {
     coverage,
     stars,
     cleared: stars > 0,
-    players: state.players.map((p) => ({ id: p.id, name: p.name, color: p.color, stats: { ...p.stats } })),
+    players: state.players.map((p) => ({ id: p.id, name: p.name, color: p.color, weapon: p.weapon, stats: { ...p.stats } })),
   };
   state.events.push({ type: 'end' });
-}
-
-function updateDroplets(state: GameState, dt: number) {
-  const out = [];
-  next: for (const d of state.droplets) {
-    const px = d.x;
-    const py = d.y;
-    d.x += d.vx * dt;
-    d.y += d.vy * dt;
-    d.life -= dt;
-
-    if (state.ground.at(d.x, d.y) === BLOCKED) {
-      purifyBy(state, d.owner, px, py, CONFIG.dropletSplatRadius * 0.6);
-      continue;
-    }
-    for (const n of state.nests) {
-      const r = CONFIG.nestRadius + CONFIG.dropletRadius;
-      if (n.alive && (d.x - n.x) ** 2 + (d.y - n.y) ** 2 < r * r) {
-        damageNest(state, n, CONFIG.dropletDamage, d.owner);
-        continue next;
-      }
-    }
-    for (const e of state.enemies) {
-      const r = enemyRadius(e) + CONFIG.dropletRadius;
-      if ((d.x - e.x) ** 2 + (d.y - e.y) ** 2 < r * r) {
-        state.events.push({ type: 'enemyHit', x: d.x, y: d.y });
-        damageEnemy(state, e, CONFIG.dropletDamage, d.owner);
-        purifyBy(state, d.owner, d.x, d.y, CONFIG.dropletTrailRadius * 1.5);
-        continue next;
-      }
-    }
-    if (d.life <= 0) {
-      purifyBy(state, d.owner, d.x, d.y, CONFIG.dropletSplatRadius);
-      continue;
-    }
-    purifyBy(state, d.owner, d.x, d.y, CONFIG.dropletTrailRadius);
-    out.push(d);
-  }
-  state.droplets = out;
 }

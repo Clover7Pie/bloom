@@ -1,4 +1,5 @@
 // 畫面需要的資料：房主直接從模擬狀態取，客戶端從快照內插與預測組出來。
+import type { WeaponId } from '../config';
 import type { Ground } from '../sim/ground';
 import type { MapDef } from '../sim/map';
 import type { EnemyKind, GameEvent, MatchResult, PlayerInput, PlayerSlot } from '../sim/types';
@@ -58,6 +59,8 @@ export interface GameSession {
   /** 階段或大廳名單改變時呼叫。 */
   onChange: (() => void) | null;
   tick(input: PlayerInput): void;
+  /** 在大廳選武器（不在大廳時無效）。 */
+  pickWeapon(w: WeaponId): void;
   view(nowMs: number): View | null;
   /** 取出自上次以來有變化的地面格子（給畫面更新用）。 */
   takeChangedCells(): number[];

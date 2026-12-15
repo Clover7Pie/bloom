@@ -1,3 +1,4 @@
+import type { WeaponId } from '../config';
 import type { Ground } from './ground';
 import type { MapDef } from './map';
 
@@ -7,17 +8,19 @@ export interface PlayerInput {
   mx: number; // 移動向量 -1..1
   my: number;
   aim: number; // 瞄準角度（弧度）
+  aimDist: number; // 滑鼠到角色的距離（世界像素），指向型攻擊與大絕用
   fire: boolean;
   sub: boolean; // 潛入草叢
   ult: boolean; // 施放大絕（按下那一格為 true）
 }
 
-export const IDLE_INPUT: PlayerInput = { seq: 0, mx: 0, my: 0, aim: 0, fire: false, sub: false, ult: false };
+export const IDLE_INPUT: PlayerInput = { seq: 0, mx: 0, my: 0, aim: 0, aimDist: 0, fire: false, sub: false, ult: false };
 
 export interface PlayerSlot {
   id: string;
   name: string;
   color: number; // 0..3
+  weapon: WeaponId;
 }
 
 export interface PlayerStats {
@@ -95,7 +98,7 @@ export interface Spore {
 }
 
 export type GameEvent =
-  | { type: 'ult'; x: number; y: number; by: string }
+  | { type: 'ult'; x: number; y: number; by: string; weapon: WeaponId; angle: number }
   | { type: 'enemyKilled'; x: number; y: number; kind: EnemyKind }
   | { type: 'nestDestroyed'; x: number; y: number }
   | { type: 'playerDown'; id: string; x: number; y: number }

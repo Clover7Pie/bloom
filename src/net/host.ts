@@ -1,5 +1,5 @@
 // 房主會話：管理大廳、跑權威模擬、送快照給所有客戶端。
-import { CONFIG } from '../config';
+import { CONFIG, DEFAULT_WEAPON, isWeaponId, type WeaponId } from '../config';
 import { createGame, step } from '../sim/sim';
 import { IDLE_INPUT, type GameEvent, type GameState, type MatchResult, type PlayerInput, type PlayerSlot } from '../sim/types';
 import { encodeCellDiff, round1, sanitizeInput, type HostMsg, type Snapshot } from './protocol';
@@ -39,7 +39,7 @@ export class HostSession implements GameSession {
     hostName: string,
     private opts: { seed?: number } = {},
   ) {
-    this.lobby = [{ id: HOST_ID, name: hostName, color: 0 }];
+    this.lobby = [{ id: HOST_ID, name: hostName, color: 0, weapon: DEFAULT_WEAPON }];
     endpoint.onLink((link) => this.accept(link));
   }
 
@@ -53,7 +53,7 @@ export class HostSession implements GameSession {
   /** 客戶端的訊息不可信：先檢查格式再使用。 */
   private receive(r: Remote, raw: unknown) {
     if (!raw || typeof raw !== 'object') return;
-    const msg = raw as { t?: unknown; name?: unknown; i?: unknown };
+    const msg = raw as { t?: unknown; name?: unknown; i?: unknown; w?: unknown };
     if (msg.t === 'hello') {
       if (r.id) return;
       if (this.phase !== 'lobby') return this.reject(r, 'in-game');
@@ -62,15 +62,32 @@ export class HostSession implements GameSession {
       const used = new Set(this.lobby.map((p) => p.color));
       const color = [0, 1, 2, 3].find((c) => !used.has(c)) ?? 0;
       const name = typeof msg.name === 'string' ? msg.name.trim().slice(0, 12) : '';
-      this.lobby.push({ id: r.id, name: name || '園丁', color });
+      const weapon = isWeaponId(msg.w) ? msg.w : DEFAULT_WEAPON;
+      this.lobby.push({ id: r.id, name: name || '園丁', color, weapon });
       this.sendTo(r, { t: 'welcome', you: r.id });
       this.broadcastLobby();
+    } else if (msg.t === 'pick' && r.id) {
+      if (isWeaponId(msg.w)) this.setWeapon(r.id, msg.w);
     } else if (msg.t === 'input' && r.id && this.phase === 'playing') {
       const input = sanitizeInput(msg.i);
       if (!input) return;
       r.queue.push(input);
       if (r.queue.length > INPUT_QUEUE_MAX) r.queue.shift();
     }
+  }
+
+  /** 房主自己在大廳選武器。 */
+  pickWeapon(w: WeaponId) {
+    this.setWeapon(HOST_ID, w);
+  }
+
+  /** 只有在大廳時才能換武器。 */
+  private setWeapon(id: string, w: WeaponId) {
+    if (this.phase !== 'lobby') return;
+    const slot = this.lobby.find((p) => p.id === id);
+    if (!slot || slot.weapon === w) return;
+    slot.weapon = w;
+    this.broadcastLobby();
   }
 
   private reject(r: Remote, reason: 'full' | 'in-game') {
@@ -105,7 +122,7 @@ export class HostSession implements GameSession {
   start() {
     if (this.phase !== 'lobby') return;
     const seed = this.opts.seed ?? Math.floor(Math.random() * 2 ** 31);
-    this.game = createGame({ players: this.lobby, seed });
+    this.game = createGame({ players: this.lobby.map((p) => ({ ...p })), seed });
     this.result = null;
     this.hostTicks = 0;
     this.netEvents = [];
