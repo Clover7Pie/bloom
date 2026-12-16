@@ -75,6 +75,7 @@ const SPRAY_LOOPS: Partial<Record<WeaponId, { freq: number; q: number; gain: num
   can: { freq: 2600, q: 0.6, gain: 0.09 },
   hose: { freq: 1300, q: 0.6, gain: 0.12 }, // 水柱比較低沉
   seeder: { freq: 5200, q: 1.8, gain: 0.04 }, // 種子的沙沙聲：又細又輕
+  mister: { freq: 7500, q: 0.35, gain: 0.08 }, // 霧化的嘶嘶聲：高頻、頻寬很寬
 };
 
 export class AudioEngine {
@@ -376,6 +377,12 @@ export class AudioEngine {
         this.noiseHit(t, 1.0, 0.32 * v, 'bandpass', 250, this.sfxBus, 0.9, 3200);
         this.tone(110, t, 0.8, 'sine', 0.25 * v, this.sfxBus, 0.01, 60);
         [60, 64, 67, 72, 76].forEach((m, i) => this.tone(midiHz(m), t + i * 0.05, 0.5, 'triangle', 0.1 * v, this.sfxBus));
+        break;
+      case 'mister':
+        // 晨霧：慢慢湧起的霧聲＋往下飄的風鈴
+        this.noiseHit(t, 1.6, 0.18 * v, 'lowpass', 700, this.sfxBus, 0.7, 2600);
+        this.tone(330, t, 1.2, 'sine', 0.08 * v, this.sfxBus, 0.25, 220);
+        [88, 84, 81, 76].forEach((m, i) => this.tone(midiHz(m), t + 0.15 + i * 0.14, 0.7, 'sine', 0.07 * v, this.sfxBus, 0.02));
         break;
       case 'seeder':
         // 起跑：往上掃的風聲＋輕快的上行琶音

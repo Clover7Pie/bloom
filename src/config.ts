@@ -196,6 +196,20 @@ export const WEAPONS = {
     speedMul: 1,
     castRange: 420,
     ultArea: 200,
+    fire: {
+      range: 130,
+      halfAngle: (35 * Math.PI) / 180, // 約 70° 的寬扇形
+      dps: 10, // 扇形內每隻怪物每秒受到的傷害（很低）
+      waterPerSec: 12,
+    },
+    ult: {
+      radius: 200,
+      duration: 10,
+      slow: 0.5, // 霧裡的怪物減速 50%
+      slowLinger: 0.25, // 離開霧之後減速還會持續多久
+      dropsPerSec: 14, // 霧裡每秒有幾處地面被淨化
+      dropRadius: 28, // 每處淨化的半徑
+    },
   },
   jet: {
     name: '高壓水槍',

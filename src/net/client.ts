@@ -264,7 +264,7 @@ export class ClientSession implements GameSession {
       ground: mirror.ground,
       selfId: this.selfId,
       players,
-      enemies: (latest?.enemies ?? []).map((e) => ({ id: e.id, kind: e.k, hp: e.hp, ...lerp('e', e.id, e.x, e.y) })),
+      enemies: (latest?.enemies ?? []).map((e) => ({ id: e.id, kind: e.k, hp: e.hp, slow: e.sl ?? 0, ...lerp('e', e.id, e.x, e.y) })),
       nests: mirror.nests.map((n) => ({ id: n.id, x: n.x, y: n.y, hp: n.hp, maxHp: n.maxHp, alive: n.alive })),
       spores: (latest?.spores ?? []).map((s) => ({ id: s.id, ...lerp('s', s.id, s.x, s.y) })),
       balloons: (latest?.balloons ?? []).map((b) => ({ id: b.id, progress: b.p, falling: b.f === 1, ...lerp('b', b.id, b.x, b.y) })),

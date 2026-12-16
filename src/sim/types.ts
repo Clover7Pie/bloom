@@ -67,6 +67,8 @@ export interface Enemy {
   stuck: number; // 卡住多久了
   detour: number; // 繞路剩餘時間
   detourAngle: number;
+  slow: number; // 減速的幅度 0..1（0.5 = 走路速度剩一半）；0 = 沒有減速
+  slowLeft: number; // 減速剩餘秒數
 }
 
 export interface Nest {
@@ -113,8 +115,8 @@ export interface Buff {
   rams?: { id: number; cd: number }[]; // 花海疾走：剛撞過的怪物與再撞的冷卻
 }
 
-/** 場地效果：放在地上、持續一段時間的東西。擁有者倒地或離開後照常進行到結束。 */
-export type ZoneKind = 'rain';
+/** 場地效果：放在地上、持續一段時間的東西。擁有者倒地或離開後照常進行到結束。rain = 豪雨，fog = 晨霧。 */
+export type ZoneKind = 'rain' | 'fog';
 
 export interface Zone {
   id: number;
@@ -124,7 +126,7 @@ export interface Zone {
   r: number;
   left: number; // 剩餘秒數
   owner: string;
-  spawned: number; // 豪雨：已經落下幾顆
+  spawned: number; // 豪雨：已經落下幾顆水球；晨霧：已經淨化了幾處地面
 }
 
 export interface Spore {

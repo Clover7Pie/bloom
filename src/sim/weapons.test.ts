@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { CONFIG, WEAPONS, type WeaponId } from '../config';
+import { applySlow } from './combat';
 import { PURIFIED } from './ground';
 import { makeMap } from './map';
 import { addEnemy, createGame, step } from './sim';
@@ -38,7 +39,7 @@ function throughput(weapon: WeaponId): number {
 }
 
 /** 已經實作完成的武器；吞吐量要在噴壺的 ±25% 內。 */
-const DONE: WeaponId[] = ['can', 'balloon', 'hose', 'jet', 'seeder'];
+const DONE: WeaponId[] = ['can', 'balloon', 'hose', 'jet', 'seeder', 'mister'];
 
 describe('選武器', () => {
   it('開局時每個玩家拿到自己選的武器，起始水量等於該武器的水量上限', () => {
@@ -638,6 +639,200 @@ describe('大絕：花海疾走', () => {
     for (let i = 0; i < DT_TICKS(4) && !p.downed; i++) step(s, {});
     expect(p.downed).toBe(true);
     expect(p.buff).toBeNull();
+  });
+});
+
+describe('霧化噴頭', () => {
+  const M = WEAPONS.mister;
+
+  it('寬扇形的淨化寬而短：射程內左右都淨化，射程外和扇形兩側之外不淨化', () => {
+    const s = openGame('mister');
+    placeAt(s, 600, 400);
+    run(s, DT_TICKS(0.3), { a: input({ fire: true, aim: 0 }) });
+    const at = (deg: number, d: number) => s.ground.at(600 + Math.cos((deg * Math.PI) / 180) * d, 400 + Math.sin((deg * Math.PI) / 180) * d);
+    for (const deg of [-28, 0, 28]) expect(at(deg, M.fire.range - 15)).toBe(PURIFIED); // 約 70° 的寬扇形
+    expect(at(0, M.fire.range + 30)).not.toBe(PURIFIED); // 射程很短
+    expect(at(60, 90)).not.toBe(PURIFIED); // 扇形外
+    expect(at(180, 60)).not.toBe(PURIFIED); // 背後
+  });
+
+  it('扇形裡的每隻怪物都受到低傷害，扇形外的不受影響', () => {
+    const s = openGame('mister');
+    placeAt(s, 600, 400);
+    const a = addEnemy(s, 'spitter', 680, 430);
+    const b = addEnemy(s, 'spitter', 690, 370);
+    const out = addEnemy(s, 'spitter', 600, 500);
+    a.hp = b.hp = out.hp = 999;
+    run(s, DT_TICKS(1), { a: input({ fire: true, aim: 0 }) });
+    expect(a.hp).toBeCloseTo(999 - M.fire.dps, 0);
+    expect(b.hp).toBeCloseTo(999 - M.fire.dps, 0);
+    expect(out.hp).toBe(999);
+  });
+
+  it('巢穴的身體碰到扇形就會受傷，即使中心在扇形外', () => {
+    const a = (45 * Math.PI) / 180; // 扇形左右各約 35°，巢穴中心在扇形外
+    const map = makeMap({ width: 1600, height: 800, spawn: { x: 100, y: 400, radius: 60 }, nests: [{ x: 600 + Math.cos(a) * 110, y: 400 + Math.sin(a) * 110 }] });
+    const s = createGame({ players: [{ id: 'a', name: '阿花', color: 0, weapon: 'mister' }], seed: 1, map });
+    placeAt(s, 600, 400);
+    const hp = s.nests[0].hp;
+    run(s, DT_TICKS(1), { a: input({ fire: true, aim: 0 }) });
+    expect(s.nests[0].hp).toBeCloseTo(hp - M.fire.dps, 0);
+  });
+
+  it('噴的時候持續耗水，沒水就停', () => {
+    const s = openGame('mister');
+    const p = placeAt(s, 600, 400);
+    run(s, DT_TICKS(1), { a: input({ fire: true, aim: 0 }) });
+    expect(p.water).toBeCloseTo(M.waterMax - M.fire.waterPerSec, 0);
+    p.water = 0;
+    run(s, 2, { a: input({ fire: true, aim: Math.PI / 2 }) });
+    expect(p.spraying).toBe(false);
+    expect(s.ground.at(600, 480)).not.toBe(PURIFIED);
+  });
+});
+
+describe('大絕：晨霧', () => {
+  const U = WEAPONS.mister.ult;
+
+  /** 施放者在 (400, 400)，霧放在 (700, 400)。 */
+  function fogGame() {
+    const s = openGame('mister');
+    const p = placeAt(s, 400, 400);
+    p.ult = 1;
+    step(s, { a: input({ ult: true, aim: 0, aimDist: 300 }) });
+    return { s, p };
+  }
+
+  /** 讓一隻枯萎蟲朝左邊（霧外）的玩家走 0.5 秒，回傳牠走了多遠。 */
+  function bugWalk(s: GameState, x: number) {
+    const bug = addEnemy(s, 'bug', x, 400);
+    const target = s.players[0];
+    target.x = x - 300;
+    target.y = 400;
+    const x0 = bug.x;
+    run(s, DT_TICKS(0.5));
+    return x0 - bug.x;
+  }
+
+  it('在滑鼠位置放下霧，霧裡的地面逐漸淨化；霧的淨化不集氣，但記入淨化統計', () => {
+    const { s, p } = fogGame();
+    expect(s.zones).toHaveLength(1);
+    expect(s.zones[0]).toMatchObject({ kind: 'fog', x: 700, y: 400, r: U.radius });
+    run(s, DT_TICKS(1));
+    const early = p.stats.purified;
+    run(s, DT_TICKS(U.duration - 1));
+    expect(p.stats.purified).toBeGreaterThan(early + 200);
+    expect(p.ult).toBe(0);
+    let inside = 0;
+    for (let k = 0; k < 16; k++) {
+      const a = (k / 16) * Math.PI * 2;
+      if (s.ground.at(700 + Math.cos(a) * 120, 400 + Math.sin(a) * 120) === PURIFIED) inside++;
+    }
+    expect(inside).toBeGreaterThanOrEqual(10);
+    for (let k = 0; k < 32; k++) {
+      const a = (k / 32) * Math.PI * 2;
+      expect(s.ground.at(700 + Math.cos(a) * (U.radius + 10), 400 + Math.sin(a) * (U.radius + 10))).not.toBe(PURIFIED); // 只淨化霧裡
+    }
+  });
+
+  it('霧持續 10 秒後消失', () => {
+    const { s } = fogGame();
+    run(s, DT_TICKS(U.duration) - 2);
+    expect(s.zones).toHaveLength(1);
+    run(s, 3);
+    expect(s.zones).toHaveLength(0);
+  });
+
+  it('滑鼠超出施放距離時，霧放在最遠處', () => {
+    const s = openGame('mister');
+    const p = placeAt(s, 400, 400);
+    p.ult = 1;
+    step(s, { a: input({ ult: true, aim: 0, aimDist: 5000 }) });
+    expect(s.zones[0].x).toBeCloseTo(400 + WEAPONS.mister.castRange, 5);
+  });
+
+  it('霧裡的怪物減速 50%', () => {
+    const free = openGame('mister');
+    const normal = bugWalk(free, 600);
+    const { s } = fogGame();
+    const slowed = bugWalk(s, 600);
+    expect(normal).toBeGreaterThan(40);
+    expect(slowed).toBeLessThan(normal * 0.6);
+    expect(slowed).toBeGreaterThan(normal * 0.4);
+    expect(s.enemies[0].slow).toBe(U.slow);
+  });
+
+  it('兩塊霧重疊時，減速仍是 50%', () => {
+    const { s: one } = fogGame();
+    const single = bugWalk(one, 600);
+    const { s: two, p } = fogGame();
+    p.ult = 1;
+    step(two, { a: input({ ult: true, aim: 0, aimDist: 320 }) });
+    expect(two.zones).toHaveLength(2);
+    const double = bugWalk(two, 600);
+    expect(two.enemies[0].slow).toBe(U.slow);
+    expect(double).toBeGreaterThan(single * 0.9);
+    expect(double).toBeLessThan(single * 1.1);
+  });
+
+  it('站在霧裡的玩家不會被枯萎蟲追，霧外的會', () => {
+    for (const inFog of [true, false]) {
+      const { s, p } = fogGame();
+      p.x = inFog ? 700 : 700 + U.radius + 200;
+      p.y = 400;
+      addEnemy(s, 'bug', p.x - 60, 400);
+      run(s, DT_TICKS(2));
+      expect(s.events.some((e) => e.type === 'playerHurt')).toBe(!inFog);
+    }
+  });
+
+  it('在霧裡仍然可以正常噴灑', () => {
+    const { s, p } = fogGame();
+    p.x = 700;
+    p.y = 400;
+    const water = p.water;
+    run(s, DT_TICKS(0.5), { a: input({ fire: true, aim: 0 }) });
+    expect(p.spraying).toBe(true);
+    expect(p.water).toBeLessThan(water);
+  });
+
+  it('施放者倒地或離開後，霧照常存在到時間結束', () => {
+    for (const leave of ['down', 'gone'] as const) {
+      const { s, p } = fogGame();
+      if (leave === 'down') {
+        p.hp = 0;
+        p.downed = true;
+        p.respawnTimer = 99;
+      } else {
+        s.players = [];
+      }
+      const before = s.ground.purifiedCount;
+      run(s, DT_TICKS(U.duration - 1));
+      expect(s.zones).toHaveLength(1);
+      expect(s.ground.purifiedCount).toBeGreaterThan(before + 200);
+    }
+  });
+});
+
+describe('怪物的減速狀態', () => {
+  it('同類不疊加：倍率取最大值，時間取較長的那個', () => {
+    const s = openGame('can');
+    const e = addEnemy(s, 'spitter', 900, 400);
+    applySlow(e, 0.3, 2);
+    applySlow(e, 0.5, 1);
+    expect(e.slow).toBe(0.5);
+    expect(e.slowLeft).toBe(2);
+    applySlow(e, 0.2, 3);
+    expect(e.slow).toBe(0.5);
+    expect(e.slowLeft).toBe(3);
+  });
+
+  it('時間到就恢復正常速度', () => {
+    const s = openGame('can');
+    const e = addEnemy(s, 'spitter', 900, 400);
+    applySlow(e, 0.5, 0.5);
+    run(s, DT_TICKS(0.6));
+    expect(e.slow).toBe(0);
   });
 });
 

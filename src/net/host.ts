@@ -209,7 +209,7 @@ export class HostSession implements GameSession {
         rt: round1(p.respawnTimer),
         seq: p.lastSeq,
       })),
-      enemies: game.enemies.map((e) => ({ id: e.id, k: e.kind, x: round1(e.x), y: round1(e.y), hp: Math.round(e.hp) })),
+      enemies: game.enemies.map((e) => ({ id: e.id, k: e.kind, x: round1(e.x), y: round1(e.y), hp: Math.round(e.hp), sl: Math.round(e.slow * 100) / 100 })),
       nests: game.nests.map((n) => ({ id: n.id, hp: Math.round(n.hp), alive: n.alive })),
       spores: game.spores.map((s) => ({ id: s.id, x: round1(s.x), y: round1(s.y) })),
       balloons: game.projectiles
@@ -229,7 +229,7 @@ export class HostSession implements GameSession {
       ground: game.ground,
       selfId: HOST_ID,
       players: game.players.map((p) => ({ ...p, buff: p.buff ? { ...p.buff } : null })),
-      enemies: game.enemies.map((e) => ({ id: e.id, kind: e.kind, x: e.x, y: e.y, hp: e.hp })),
+      enemies: game.enemies.map((e) => ({ id: e.id, kind: e.kind, x: e.x, y: e.y, hp: e.hp, slow: e.slow })),
       nests: game.nests.map((n) => ({ id: n.id, x: n.x, y: n.y, hp: n.hp, maxHp: n.maxHp, alive: n.alive })),
       spores: game.spores.map((s) => ({ id: s.id, x: s.x, y: s.y })),
       balloons: game.projectiles

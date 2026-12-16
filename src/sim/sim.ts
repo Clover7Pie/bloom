@@ -1,5 +1,5 @@
 import { CONFIG, difficultyFor, WEAPONS } from '../config';
-import { enemyRadius, hurtPlayer, nestSolids } from './combat';
+import { enemyRadius, hurtPlayer, inFog, nestSolids } from './combat';
 import { Ground, PURIFIED, WITHERED } from './ground';
 import { MAIN_MAP, type MapDef } from './map';
 import { advanceBuff, movePlayer, resolveCircle, speedMulOf } from './movement';
@@ -133,22 +133,23 @@ export function addEnemy(state: GameState, kind: EnemyKind, x: number, y: number
     stuck: 0,
     detour: 0,
     detourAngle: 0,
+    slow: 0,
+    slowLeft: 0,
   };
   state.enemies.push(e);
   return e;
 }
 
-/** 範圍內最近、看得見（沒倒地、沒潛入）的玩家。 */
+/** 範圍內最近、看得見（沒倒地、沒潛入、不在晨霧裡）的玩家。 */
 function nearestVisible(state: GameState, x: number, y: number, range: number): Player | null {
   let best: Player | null = null;
   let bestD = range * range;
   for (const p of state.players) {
     if (p.downed || p.submerged) continue;
     const d = (p.x - x) ** 2 + (p.y - y) ** 2;
-    if (d <= bestD) {
-      bestD = d;
-      best = p;
-    }
+    if (d > bestD || inFog(state, p.x, p.y)) continue;
+    bestD = d;
+    best = p;
   }
   return best;
 }
@@ -189,6 +190,10 @@ function updateEnemy(state: GameState, e: Enemy, dt: number) {
   e.vx *= decay;
   e.vy *= decay;
   e.attackCd -= dt;
+  if (e.slowLeft > 0) {
+    e.slowLeft = Math.max(0, e.slowLeft - dt);
+    if (e.slowLeft === 0) e.slow = 0;
+  }
 
   if (e.kind === 'bug') {
     const target = nearestVisible(state, e.x, e.y, CONFIG.bugAggroRange);
@@ -215,7 +220,7 @@ function updateEnemy(state: GameState, e: Enemy, dt: number) {
     const dy = e.goalY - e.y;
     const dist = Math.hypot(dx, dy);
     const stopAt = target ? r + CONFIG.playerRadius : 2;
-    const speed = CONFIG.bugSpeed * (state.ground.at(e.x, e.y) === PURIFIED ? CONFIG.enemySlowOnPurified : 1);
+    const speed = CONFIG.bugSpeed * (state.ground.at(e.x, e.y) === PURIFIED ? CONFIG.enemySlowOnPurified : 1) * (1 - e.slow);
     if (dist > stopAt) moveEnemy(state, e, Math.atan2(dy, dx), Math.min(dist - stopAt, speed * dt), dt);
     else resolveCircle(e, r, state.map, nestSolids(state));
     state.ground.paint(e.x, e.y, CONFIG.bugTrailRadius, WITHERED);

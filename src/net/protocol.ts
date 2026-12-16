@@ -103,6 +103,7 @@ export interface EnemySnap {
   x: number;
   y: number;
   hp: number;
+  sl: number; // 減速幅度 0..1，0 = 沒有減速
 }
 
 export interface NestSnap {

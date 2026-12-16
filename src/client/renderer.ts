@@ -31,7 +31,7 @@ interface Ring {
 }
 
 /** 用「噴壺水滴」粒子表現攻擊的武器（有自己外觀的武器不在這裡）。 */
-const SPRAY_VISUAL = (w: WeaponId) => w !== 'balloon' && w !== 'hose' && w !== 'jet' && w !== 'seeder';
+const SPRAY_VISUAL = (w: WeaponId) => w !== 'balloon' && w !== 'hose' && w !== 'jet' && w !== 'seeder' && w !== 'mister';
 
 /** 洪流之類的長條特效。 */
 interface Band {
@@ -291,6 +291,11 @@ export class Renderer {
         this.shake = Math.max(this.shake, 8);
         break;
       }
+      case 'mister':
+        // 晨霧：噴頭噴出一大團霧（霧本身由場地效果畫）
+        this.burst(x, y, 18, 'puff', 140, 'rgba(230,244,255,0.8)');
+        this.rings.push({ x, y, r0: 10, r1: 60, life: 0.4, max: 0.4, color: '#e4f4ff', width: 6 });
+        break;
       case 'seeder':
         // 花海疾走：一圈花瓣往外炸開
         this.rings.push({ x, y, r0: 10, r1: WEAPONS.seeder.ult.radius, life: 0.5, max: 0.5, color: '#ffe27a', width: 10 });
@@ -402,6 +407,7 @@ export class Renderer {
     for (const e of view.enemies) {
       if (e.kind === 'bug') this.drawBug(e.id, e.x, e.y, e.hp / CONFIG.bugHp);
       else this.drawSpitter(e.x, e.y, e.hp / CONFIG.spitterHp, e.id);
+      if (e.slow > 0) this.drawSlowed(e.x, e.y, e.kind === 'bug' ? CONFIG.bugRadius : CONFIG.spitterRadius, e.id);
     }
     this.drawBands(dt);
     for (const p of view.players) this.drawBeam(p, view);
@@ -616,6 +622,22 @@ export class Renderer {
     if (frac < 1) this.hpBar(x, y - r - 12, 32, frac, '#e05ad8');
   }
 
+  /** 減速中的怪物：身上罩著一層水氣，幾顆小水珠慢慢繞著轉。 */
+  private drawSlowed(x: number, y: number, r: number, id: number) {
+    const ctx = this.ctx;
+    ctx.fillStyle = 'rgba(170,220,255,0.28)';
+    ctx.beginPath();
+    ctx.arc(x, y, r + 5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(220,242,255,0.9)';
+    for (let k = 0; k < 3; k++) {
+      const a = this.time * 1.2 + id + (k / 3) * Math.PI * 2;
+      ctx.beginPath();
+      ctx.arc(x + Math.cos(a) * (r + 6), y + Math.sin(a) * (r + 6) * 0.6 - 4, 2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
   private drawSpore(x: number, y: number) {
     const ctx = this.ctx;
     const hop = 10 + Math.sin(this.time * 12 + x * 0.05) * 3;
@@ -765,6 +787,29 @@ export class Renderer {
     ctx.translate(p.x + Math.cos(p.aim) * (r - 2), p.y + Math.sin(p.aim) * (r - 2));
     ctx.rotate(p.aim);
     switch (p.weapon) {
+      case 'mister': {
+        // 霧化噴頭：藍色小瓶身＋往外張開的扇形噴頭
+        ctx.fillStyle = '#5a9fd6';
+        roundRect(ctx, -5, -5, 12, 10, 3);
+        ctx.fill();
+        ctx.strokeStyle = '#2f6a9a';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+        ctx.fillStyle = '#c9ced3';
+        ctx.fillRect(7, -1.5, 6, 3);
+        ctx.fillStyle = '#e4e8ec';
+        ctx.beginPath();
+        ctx.moveTo(12, -2);
+        ctx.lineTo(20, -8);
+        ctx.lineTo(21, 8);
+        ctx.lineTo(12, 2);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = '#8b939a';
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+        break;
+      }
       case 'seeder': {
         // 播種推車：木頭車斗裝滿種子，前面一個輪子
         ctx.fillStyle = '#3b2a1a';
@@ -971,6 +1016,10 @@ export class Renderer {
   /** 場地效果。 */
   private drawZone(z: ViewZone, dt: number) {
     const ctx = this.ctx;
+    if (z.kind === 'fog') {
+      this.drawFog(z, dt);
+      return;
+    }
     if (z.kind === 'rain') {
       const fade = Math.min(1, z.left * 2);
       ctx.globalAlpha = 0.22 * fade;
@@ -994,6 +1043,40 @@ export class Renderer {
         const d = z.r * Math.sqrt(Math.random());
         this.particles.push({ x: z.x + Math.cos(a) * d, y: z.y + Math.sin(a) * d - 120, vx: 0, vy: 600, life: 0.2, max: 0.2, size: 1.6, color: '#e4f4ff', kind: 'speck' });
       }
+    }
+  }
+
+  /** 晨霧：幾團緩緩飄動的白霧疊在一起，剛放下時淡入、快結束時淡出。 */
+  private drawFog(z: ViewZone, dt: number) {
+    const ctx = this.ctx;
+    const total = WEAPONS.mister.ult.duration;
+    const fade = Math.max(0, Math.min(1, (total - z.left) * 2, z.left * 1.5));
+    const g = ctx.createRadialGradient(z.x, z.y, z.r * 0.2, z.x, z.y, z.r);
+    g.addColorStop(0, 'rgba(235,245,255,0.42)');
+    g.addColorStop(0.75, 'rgba(220,236,250,0.3)');
+    g.addColorStop(1, 'rgba(220,236,250,0)');
+    ctx.globalAlpha = fade;
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(z.x, z.y, z.r, 0, Math.PI * 2);
+    ctx.fill();
+    // 飄動的霧團
+    for (let k = 0; k < 9; k++) {
+      const seed = z.id * 13 + k;
+      const a = hash01(seed) * Math.PI * 2 + this.time * (0.08 + hash01(seed + 1) * 0.1) * (k % 2 ? 1 : -1);
+      const d = z.r * (0.15 + hash01(seed + 2) * 0.6);
+      const rr = z.r * (0.25 + hash01(seed + 3) * 0.2);
+      ctx.fillStyle = 'rgba(245,250,255,0.16)';
+      ctx.beginPath();
+      ctx.arc(z.x + Math.cos(a) * d, z.y + Math.sin(a) * d * 0.8, rr, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+    // 霧氣凝成的水珠落在地上
+    if (Math.random() < dt * 14 * fade) {
+      const a = Math.random() * Math.PI * 2;
+      const d = z.r * 0.9 * Math.sqrt(Math.random());
+      this.burst(z.x + Math.cos(a) * d, z.y + Math.sin(a) * d, 4, 'speck', 50, PALETTE.grassLight);
     }
   }
 
@@ -1080,11 +1163,44 @@ export class Renderer {
     this.sprayAcc.set(p.id, acc);
   }
 
+  /** 霧化噴頭：短距離的寬扇形水霧。 */
+  private emitMist(p: ViewPlayer, dt: number) {
+    if (!p.spraying || p.submerged || p.downed) {
+      this.sprayAcc.delete(p.id);
+      return;
+    }
+    const f = WEAPONS.mister.fire;
+    let acc = (this.sprayAcc.get(p.id) ?? 0) + dt * 40;
+    while (acc >= 1) {
+      acc -= 1;
+      const a = p.aim + (Math.random() * 2 - 1) * f.halfAngle;
+      // puff 的阻力是 4，飛行距離 ≈ 速度 / 4，讓霧剛好停在射程附近
+      const v = f.range * 4 * (0.35 + Math.random() * 0.65);
+      const muzzle = CONFIG.playerRadius + 16;
+      this.particles.push({
+        x: p.x + Math.cos(a) * muzzle,
+        y: p.y + Math.sin(a) * muzzle,
+        vx: Math.cos(a) * v,
+        vy: Math.sin(a) * v,
+        life: 0.5,
+        max: 0.5,
+        size: 3 + Math.random() * 3,
+        color: Math.random() < 0.6 ? 'rgba(225,242,255,0.75)' : 'rgba(175,220,255,0.7)',
+        kind: 'puff',
+      });
+    }
+    this.sprayAcc.set(p.id, acc);
+  }
+
   /** 純視覺的噴灑水滴（真正的淨化由房主模擬）。 */
   private emitSpray(players: ViewPlayer[], dt: number) {
     for (const p of players) {
       if (p.weapon === 'seeder') {
         this.emitSeeds(p, dt);
+        continue;
+      }
+      if (p.weapon === 'mister') {
+        this.emitMist(p, dt);
         continue;
       }
       if (!p.spraying || p.submerged || p.downed || !SPRAY_VISUAL(p.weapon)) {

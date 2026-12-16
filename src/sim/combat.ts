@@ -14,7 +14,11 @@ export function playerById(state: GameState, id: string): Player | undefined {
  * fromUlt = true 代表這次淨化是大絕產生的，不集氣。
  */
 export function purifyBy(state: GameState, ownerId: string, x: number, y: number, r: number, fromUlt = false): number {
-  const n = state.ground.paint(x, y, r, PURIFIED);
+  return credit(state, ownerId, state.ground.paint(x, y, r, PURIFIED), fromUlt);
+}
+
+/** 把 n 格淨化記到擁有者身上（淨化統計＋集氣）。 */
+function credit(state: GameState, ownerId: string, n: number, fromUlt: boolean): number {
   if (n === 0) return 0;
   const owner = playerById(state, ownerId);
   if (!owner) return n;
@@ -43,6 +47,25 @@ export function purifyLine(
     total += purifyBy(state, ownerId, x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, r, fromUlt);
   }
   return total;
+}
+
+/** 以 ownerId 的名義淨化一個扇形（霧化噴頭用）。 */
+export function purifySector(state: GameState, ownerId: string, x: number, y: number, r: number, angle: number, halfAngle: number): number {
+  return credit(state, ownerId, state.ground.paintSector(x, y, r, angle, halfAngle, PURIFIED), false);
+}
+
+/**
+ * 讓怪物減速。同類不疊加：幅度取最大值，時間取較長的那個。
+ * amount = 減速幅度 0..1（0.5 = 走路速度剩一半）。
+ */
+export function applySlow(e: Enemy, amount: number, duration: number) {
+  e.slow = Math.max(e.slowLeft > 0 ? e.slow : 0, amount);
+  e.slowLeft = Math.max(e.slowLeft, duration);
+}
+
+/** (x, y) 在不在任何一塊晨霧裡。 */
+export function inFog(state: GameState, x: number, y: number): boolean {
+  return state.zones.some((z) => z.kind === 'fog' && (x - z.x) ** 2 + (y - z.y) ** 2 <= z.r * z.r);
 }
 
 export function enemyRadius(e: Enemy): number {

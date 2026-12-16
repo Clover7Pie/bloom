@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { CONFIG } from '../config';
+import { addEnemy } from '../sim/sim';
 import { IDLE_INPUT, type PlayerInput } from '../sim/types';
 import { ClientSession } from './client';
 import { HostSession } from './host';
@@ -204,6 +205,30 @@ describe('水柱角度在沒水時的同步', () => {
     expect(hostClient().beamAim).toBeCloseTo(Math.PI / 2, 5);
     expect(self.beamAim).toBeCloseTo(hostClient().beamAim, 2);
     expect(self.spraying).toBe(false);
+  });
+});
+
+describe('晨霧與減速的同步', () => {
+  it('客戶端看得到房主放的晨霧，以及霧裡減速中的怪物', () => {
+    const { net, host, clients } = setup(['小明']);
+    host.pickWeapon('mister');
+    net.flush();
+    host.start();
+    net.flush();
+    const game = host.game!;
+    const me = game.players[0];
+    me.ult = 1;
+    host.tick({ ...IDLE_INPUT, ult: true, aim: 0, aimDist: 300 });
+    net.flush();
+    const z = game.zones[0];
+    addEnemy(game, 'spitter', z.x + 20, z.y);
+    addEnemy(game, 'spitter', z.x + z.r + 200, z.y);
+    for (let i = 0; i < 3; i++) tickAll(net, host, clients);
+    const v = clients[0].view(0)!;
+    expect(v.zones).toHaveLength(1);
+    expect(v.zones[0]).toMatchObject({ kind: 'fog', r: z.r });
+    const slows = v.enemies.map((e) => e.slow).sort();
+    expect(slows).toEqual([0, 0.5]);
   });
 });
 

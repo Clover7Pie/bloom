@@ -25,6 +25,7 @@ export interface ViewEnemy {
   x: number;
   y: number;
   hp: number;
+  slow: number; // 減速幅度 0..1，0 = 沒有減速
 }
 
 export interface ViewNest {

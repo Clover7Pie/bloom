@@ -2,9 +2,9 @@
 // 依玩家的武器分派到各自的行為。
 import { CONFIG, WEAPONS, type WeaponId } from '../config';
 import { BLOCKED, type Ground } from './ground';
-import { damageEnemy, damageNest, distToSegment, enemyRadius, purifyBy, purifyLine } from './combat';
+import { applySlow, damageEnemy, damageNest, distToSegment, enemyRadius, purifyBy, purifyLine, purifySector } from './combat';
 import { randRange } from './rng';
-import type { GameState, Player, PlayerInput, Projectile } from './types';
+import type { GameState, Player, PlayerInput, Projectile, Zone } from './types';
 
 /** 這一格按住攻擊時的行為（已確定玩家沒倒地、沒潛入）。回傳這一格是否真的在攻擊。 */
 export function fireWeapon(state: GameState, p: Player, input: PlayerInput, dt: number): boolean {
@@ -19,6 +19,8 @@ export function fireWeapon(state: GameState, p: Player, input: PlayerInput, dt: 
       return fireBeam(state, p, p.beamAim, dt, HOSE.fire);
     case 'seeder':
       return fireSeeder(state, p, dt);
+    case 'mister':
+      return fireMister(state, p, input, dt);
     default:
       return fireCan(state, p, input, dt);
   }
@@ -39,6 +41,9 @@ export function castUlt(state: GameState, p: Player, input: PlayerInput) {
       break;
     case 'seeder':
       p.buff = { kind: 'sprint', left: SEEDER.ult.duration, rams: [] };
+      break;
+    case 'mister':
+      fogUlt(state, p, input);
       break;
     default:
       bloomUlt(state, p);
@@ -399,6 +404,68 @@ function ramDirection(dx: number, dy: number, fx: number, fy: number): [number, 
   return [x / n, y / n];
 }
 
+// ── 霧化噴頭 ──
+
+const MISTER = WEAPONS.mister;
+
+/**
+ * 圓心在 (dx, dy)、半徑 r 的圓，身體有沒有碰到以 angle 為中心、左右各 halfAngle 的扇形（只看角度，距離另外判斷）。
+ * 圓心在扇形外時，只要和中心線的夾角不超過 halfAngle 加上這個圓所張開的半角，就算碰到。
+ */
+function withinAngle(dx: number, dy: number, r: number, angle: number, halfAngle: number): boolean {
+  const d = Math.hypot(dx, dy);
+  if (d <= r) return true;
+  const widened = Math.min(Math.PI, halfAngle + Math.asin(r / d));
+  return dx * Math.cos(angle) + dy * Math.sin(angle) >= d * Math.cos(widened);
+}
+
+/** 寬扇形的水霧：每一格直接以扇形範圍淨化，並對扇形裡每隻怪物、巢穴造成低傷害。 */
+function fireMister(state: GameState, p: Player, input: PlayerInput, dt: number): boolean {
+  const f = MISTER.fire;
+  const cost = f.waterPerSec * dt;
+  if (p.water < cost) return false;
+  p.water -= cost;
+  purifySector(state, p.id, p.x, p.y, f.range, input.aim, f.halfAngle);
+  const hitFx = state.tick % 6 === 0;
+  for (const e of [...state.enemies]) {
+    const dx = e.x - p.x;
+    const dy = e.y - p.y;
+    const r = enemyRadius(e);
+    if (Math.hypot(dx, dy) > f.range + r || !withinAngle(dx, dy, r, input.aim, f.halfAngle)) continue;
+    if (hitFx) state.events.push({ type: 'enemyHit', x: e.x, y: e.y });
+    damageEnemy(state, e, f.dps * dt, p.id);
+  }
+  for (const n of state.nests) {
+    const dx = n.x - p.x;
+    const dy = n.y - p.y;
+    if (!n.alive || Math.hypot(dx, dy) > f.range + CONFIG.nestRadius || !withinAngle(dx, dy, CONFIG.nestRadius, input.aim, f.halfAngle)) continue;
+    damageNest(state, n, f.dps * dt, p.id);
+  }
+  return true;
+}
+
+/** 晨霧：在指向位置放一塊霧（場地效果）。 */
+function fogUlt(state: GameState, p: Player, input: PlayerInput) {
+  const c = aimPoint(p, input.aim, input.aimDist, 0, MISTER.castRange);
+  state.zones.push({ id: state.nextId++, kind: 'fog', x: c.x, y: c.y, r: MISTER.ult.radius, left: MISTER.ult.duration, owner: p.id, spawned: 0 });
+}
+
+/** 晨霧每一格：霧裡的怪物減速，地面一處一處慢慢淨化（大絕產生的，不集氣）。 */
+function updateFog(state: GameState, z: Zone) {
+  const u = MISTER.ult;
+  for (const e of state.enemies) {
+    if (Math.hypot(e.x - z.x, e.y - z.y) <= z.r + enemyRadius(e)) applySlow(e, u.slow, u.slowLinger);
+  }
+  const elapsed = u.duration - z.left;
+  const due = Math.floor(elapsed * u.dropsPerSec + 1e-6);
+  while (z.spawned < due) {
+    z.spawned++;
+    const a = randRange(state, 0, Math.PI * 2);
+    const d = Math.max(0, z.r - u.dropRadius) * Math.sqrt(randRange(state, 0, 1)); // 整個淨化圓都落在霧裡
+    purifyBy(state, z.owner, z.x + Math.cos(a) * d, z.y + Math.sin(a) * d, u.dropRadius, true);
+  }
+}
+
 // ── 水球投擲器 ──
 
 const BALLOON = WEAPONS.balloon;
@@ -462,7 +529,8 @@ function splash(state: GameState, b: Projectile) {
 export function updateZones(state: GameState, dt: number) {
   for (const z of state.zones) {
     z.left -= dt;
-    if (z.kind === 'rain') {
+    if (z.kind === 'fog') updateFog(state, z);
+    else if (z.kind === 'rain') {
       // 第 i 顆在第 i × (duration / count) 秒落下：一放下就落第一顆，總共剛好 count 顆
       const u = BALLOON.ult;
       const elapsed = u.duration - z.left;
@@ -561,6 +629,8 @@ export function minWaterToFire(weapon: WeaponId): number {
       return WEAPONS.jet.fire.water;
     case 'seeder':
       return WEAPONS.seeder.fire.waterPerSec / CONFIG.tickRate;
+    case 'mister':
+      return WEAPONS.mister.fire.waterPerSec / CONFIG.tickRate;
     default:
       return CONFIG.waterPerDroplet;
   }
