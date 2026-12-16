@@ -235,11 +235,23 @@ export class Screens {
     const topPurify = best((s) => s.purified);
     const topKills = best((s) => s.kills);
     const topNest = best((s) => s.nestDamage);
+    // 「治療」只在有人治療過時才出現，數值是 0 的格子留白
+    const showHeal = r.players.some((p) => (p.stats.healed ?? 0) > 0);
 
     const table = h(
       'table',
       { class: 'stats' },
-      h('tr', {}, h('th', {}, '園丁'), h('th', {}, '武器'), h('th', {}, '淨化面積'), h('th', {}, '擊倒怪物'), h('th', {}, '巢穴傷害'), h('th', {}, '倒地')),
+      h(
+        'tr',
+        {},
+        h('th', {}, '園丁'),
+        h('th', {}, '武器'),
+        h('th', {}, '淨化面積'),
+        h('th', {}, '擊倒怪物'),
+        h('th', {}, '巢穴傷害'),
+        showHeal ? h('th', {}, '治療') : null,
+        h('th', {}, '倒地'),
+      ),
     );
     for (const p of r.players) {
       const dot = h('span', { class: 'dot' });
@@ -257,6 +269,7 @@ export class Screens {
           h('td', {}, `${p.stats.purified} 格`),
           h('td', {}, String(p.stats.kills)),
           h('td', {}, String(Math.round(p.stats.nestDamage))),
+          showHeal ? h('td', {}, (p.stats.healed ?? 0) > 0 ? String(Math.round(p.stats.healed)) : '') : null,
           h('td', {}, String(p.stats.downs)),
         ),
       );

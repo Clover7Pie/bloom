@@ -96,7 +96,7 @@ function newPlayer(slot: PlayerSlot, at: { x: number; y: number }): Player {
     sprayCooldown: 0,
     sinceHurt: 999,
     lastSeq: 0,
-    stats: { purified: 0, kills: 0, nestDamage: 0, downs: 0 },
+    stats: { purified: 0, kills: 0, nestDamage: 0, downs: 0, healed: 0 },
   };
 }
 

@@ -24,6 +24,8 @@ export function fireWeapon(state: GameState, p: Player, input: PlayerInput, dt: 
       return fireMister(state, p, input, dt);
     case 'blower':
       return fireBlower(state, p, input, dt);
+    case 'dew':
+      return fireDew(state, p, input, dt);
     case 'drill':
       if (p.water < minWaterToFire(p.weapon)) return false;
       p.beamAim = input.aim; // 鑽根機的水柱很短，直接跟著瞄準
@@ -54,6 +56,9 @@ export function castUlt(state: GameState, p: Player, input: PlayerInput) {
       break;
     case 'blower':
       cageUlt(state, p, input);
+      break;
+    case 'dew':
+      graceUlt(state, p);
       break;
     case 'drill':
       p.dash = { dx: Math.cos(input.aim), dy: Math.sin(input.aim), left: DRILL.ult.distance, hits: [] }; // 衝刺途中無敵
@@ -567,6 +572,122 @@ export function dashPlayer(state: GameState, p: Player, dt: number) {
   if (dash.left <= 0) p.dash = null;
 }
 
+// ── 露珠瓶 ──
+
+const DEW = WEAPONS.dew;
+
+function fireDew(state: GameState, p: Player, input: PlayerInput, dt: number): boolean {
+  const f = DEW.fire;
+  if (p.water < f.water) return false;
+  p.sprayCooldown -= dt;
+  while (p.sprayCooldown <= 0 && p.water >= f.water) {
+    p.sprayCooldown += f.interval;
+    p.water -= f.water;
+    const dx = Math.cos(input.aim);
+    const dy = Math.sin(input.aim);
+    const life = f.range / f.speed;
+    state.projectiles.push({
+      id: state.nextId++,
+      kind: 'bubble',
+      x: p.x + dx * CONFIG.playerRadius,
+      y: p.y + dy * CONFIG.playerRadius,
+      vx: dx * f.speed,
+      vy: dy * f.speed,
+      life,
+      maxLife: life,
+      owner: p.id,
+      fromUlt: false,
+      falling: false,
+    });
+    state.events.push({ type: 'shot', by: p.id, weapon: p.weapon, x: p.x, y: p.y, a: input.aim });
+  }
+  return true;
+}
+
+/** 補給一個玩家：回血、補水，不超過上限。回傳實際補了多少（血量 + 水量）。 */
+function refill(p: Player, hp: number, water: number): number {
+  const gotHp = Math.max(0, Math.min(hp, CONFIG.maxHp - p.hp));
+  const gotWater = Math.max(0, Math.min(water, waterMaxOf(p) - p.water));
+  p.hp += gotHp;
+  p.water += gotWater;
+  return gotHp + gotWater;
+}
+
+/** 記下 byId 補給隊友的量（補自己不算）。 */
+function creditHeal(state: GameState, byId: string, target: Player, amount: number) {
+  if (target.id === byId || amount <= 0) return;
+  const by = state.players.find((q) => q.id === byId);
+  if (by) by.stats.healed += amount;
+}
+
+/** 水泡破掉：淨化一圈。 */
+function popBubble(state: GameState, b: Projectile) {
+  purifyBy(state, b.owner, b.x, b.y, DEW.fire.splashRadius, b.fromUlt);
+  state.events.push({ type: 'splash', x: b.x, y: b.y, r: DEW.fire.splashRadius });
+}
+
+/**
+ * 露珠水泡：慢慢往前飄，飛行途中不淨化。
+ * 碰到隊友就補給他；碰到怪物就讓牠減速並造成小傷害；碰到石牆或巢穴、或飛到射程盡頭就破掉。破掉時都會淨化一圈。
+ */
+function updateBubble(state: GameState, b: Projectile, dt: number): boolean {
+  const f = DEW.fire;
+  const move = Math.min(dt, b.life);
+  b.x += b.vx * move;
+  b.y += b.vy * move;
+  b.life -= dt;
+  if (state.ground.at(b.x, b.y) === BLOCKED) {
+    b.x -= b.vx * move * 0.5;
+    b.y -= b.vy * move * 0.5;
+    popBubble(state, b);
+    return false;
+  }
+  for (const q of state.players) {
+    if (q.id === b.owner || q.downed) continue;
+    if (Math.hypot(q.x - b.x, q.y - b.y) > CONFIG.playerRadius + f.radius) continue;
+    const got = refill(q, f.heal, f.refill);
+    creditHeal(state, b.owner, q, got);
+    state.events.push({ type: 'healed', id: q.id, by: b.owner, x: q.x, y: q.y });
+    popBubble(state, b);
+    return false;
+  }
+  for (const e of state.enemies) {
+    if (Math.hypot(e.x - b.x, e.y - b.y) > enemyRadius(e) + f.radius) continue;
+    applySlow(e, f.slow, f.slowTime);
+    state.events.push({ type: 'enemyHit', x: e.x, y: e.y });
+    damageEnemy(state, e, f.damage, b.owner);
+    popBubble(state, b);
+    return false;
+  }
+  for (const n of state.nests) {
+    if (!n.alive || Math.hypot(n.x - b.x, n.y - b.y) > CONFIG.nestRadius + f.radius) continue;
+    damageNest(state, n, f.damage, b.owner);
+    popBubble(state, b);
+    return false;
+  }
+  if (b.life <= 0) {
+    popBubble(state, b);
+    return false;
+  }
+  return true;
+}
+
+/** 甘霖：不分距離，全隊回滿血和水；倒地的人在原地復活，並有短暫無敵。 */
+function graceUlt(state: GameState, p: Player) {
+  for (const q of state.players) {
+    if (q.downed) {
+      q.downed = false;
+      q.hp = 0;
+      q.respawnTimer = 0;
+      q.sinceHurt = 999;
+      q.invulnLeft = Math.max(q.invulnLeft, DEW.ult.reviveInvuln);
+      state.events.push({ type: 'playerRespawn', id: q.id });
+    }
+    creditHeal(state, p.id, q, refill(q, CONFIG.maxHp, waterMaxOf(q)));
+    state.events.push({ type: 'blessed', id: q.id, x: q.x, y: q.y });
+  }
+}
+
 // ── 水球投擲器 ──
 
 const BALLOON = WEAPONS.balloon;
@@ -664,7 +785,14 @@ export function updateZones(state: GameState, dt: number) {
 export function updateProjectiles(state: GameState, dt: number) {
   const out: Projectile[] = [];
   for (const b of state.projectiles) {
-    const keep = b.kind === 'balloon' ? updateBalloon(state, b, dt) : b.kind === 'jet' ? updateJet(state, b, dt) : updateDrop(state, b, dt);
+    const keep =
+      b.kind === 'balloon'
+        ? updateBalloon(state, b, dt)
+        : b.kind === 'jet'
+          ? updateJet(state, b, dt)
+          : b.kind === 'bubble'
+            ? updateBubble(state, b, dt)
+            : updateDrop(state, b, dt);
     if (keep) out.push(b);
   }
   state.projectiles = out;
@@ -736,6 +864,8 @@ export function minWaterToFire(weapon: WeaponId): number {
       return WEAPONS.blower.fire.waterPerSec / CONFIG.tickRate;
     case 'drill':
       return WEAPONS.drill.fire.waterPerSec / CONFIG.tickRate;
+    case 'dew':
+      return WEAPONS.dew.fire.water;
     default:
       return CONFIG.waterPerDroplet;
   }

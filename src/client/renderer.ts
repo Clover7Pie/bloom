@@ -15,7 +15,7 @@ interface Particle {
   max: number;
   size: number;
   color: string;
-  kind: 'drop' | 'speck' | 'petal' | 'puff' | 'streak';
+  kind: 'drop' | 'speck' | 'petal' | 'puff' | 'streak' | 'plus';
   spin?: number;
 }
 
@@ -31,7 +31,7 @@ interface Ring {
 }
 
 /** 用「噴壺水滴」粒子表現攻擊的武器（有自己外觀的武器不在這裡）。 */
-const SPRAY_VISUAL = (w: WeaponId) => w !== 'balloon' && w !== 'hose' && w !== 'jet' && w !== 'seeder' && w !== 'mister' && w !== 'blower';
+const SPRAY_VISUAL = (w: WeaponId) => w !== 'balloon' && w !== 'hose' && w !== 'jet' && w !== 'seeder' && w !== 'mister' && w !== 'blower' && w !== 'dew';
 
 /** 洪流之類的長條特效。 */
 interface Band {
@@ -266,6 +266,18 @@ export class Renderer {
           }
           this.shake = Math.max(this.shake, 7);
           break;
+        case 'healed':
+          // 露珠補給：隊友身上冒出綠色的小十字和水光
+          this.rings.push({ x: e.x, y: e.y, r0: 6, r1: 34, life: 0.4, max: 0.4, color: '#a8ffb8', width: 5 });
+          this.burst(e.x, e.y, 8, 'plus', 70, '#7dff9a');
+          break;
+        case 'blessed':
+          // 甘霖：每個人頭上落下金色光圈
+          this.rings.push({ x: e.x, y: e.y, r0: 50, r1: 12, life: 0.7, max: 0.7, color: '#fff1a8', width: 8 });
+          this.rings.push({ x: e.x, y: e.y, r0: 8, r1: 46, life: 0.55, max: 0.55, color: '#a8ffb8', width: 5 });
+          this.burst(e.x, e.y, 14, 'plus', 110, '#bfffcb');
+          this.burst(e.x, e.y, 10, 'speck', 140, '#fff1a8');
+          break;
         case 'sporeLand':
           this.rings.push({ x: e.x, y: e.y, r0: 6, r1: CONFIG.sporeWitherRadius, life: 0.35, max: 0.35, color: PALETTE.blightGlow, width: 5 });
           this.burst(e.x, e.y, 10, 'puff', 90, '#6b3577');
@@ -334,6 +346,12 @@ export class Renderer {
         this.burst(x, y, 36, 'petal', 240);
         this.shake = Math.max(this.shake, 6);
         break;
+      case 'dew':
+        // 甘霖：施放者身上往外擴散一圈柔光（每個人身上的光圈由 blessed 事件畫）
+        this.rings.push({ x, y, r0: 10, r1: 120, life: 0.6, max: 0.6, color: '#fff1a8', width: 10 });
+        this.burst(x, y, 24, 'speck', 200, '#bfe9ff');
+        this.shake = Math.max(this.shake, 4);
+        break;
       case 'balloon':
         this.rings.push({ x, y, r0: 10, r1: 70, life: 0.4, max: 0.4, color: '#bfe9ff', width: 8 });
         this.burst(x, y, 16, 'puff', 90, '#d8ecf5');
@@ -353,6 +371,9 @@ export class Renderer {
     switch (weapon) {
       case 'balloon':
         this.burst(mx, my, 5, 'puff', 60, '#e9f6ff');
+        break;
+      case 'dew':
+        this.burst(mx, my, 3, 'speck', 50, '#d8f4ff');
         break;
       case 'jet': {
         // 高壓水彈：一道很快的水線，畫到被石牆或巢穴擋住的地方
@@ -381,7 +402,7 @@ export class Renderer {
         vy: Math.sin(a) * v,
         life,
         max: life,
-        size: kind === 'puff' ? 6 + Math.random() * 6 : kind === 'petal' ? 3 + Math.random() * 2 : 2,
+        size: kind === 'puff' ? 6 + Math.random() * 6 : kind === 'petal' || kind === 'plus' ? 3 + Math.random() * 2 : 2,
         color: color ?? FLOWER_COLORS[Math.floor(Math.random() * FLOWER_COLORS.length)],
         kind,
         spin: Math.random() * Math.PI * 2,
@@ -455,6 +476,7 @@ export class Renderer {
     const ordered = [...view.players].sort((a, b) => a.y - b.y);
     for (const p of ordered) this.drawPlayer(p, p.id === view.selfId);
     for (const b of view.balloons) this.drawBalloon(b);
+    for (const b of view.bubbles) this.drawBubble(b.x, b.y, b.id);
     this.updateParticles(dt, 'other');
     if (self) this.drawAimPreview(self);
     this.drawRings(dt);
@@ -1036,6 +1058,32 @@ export class Renderer {
         ctx.stroke();
         break;
       }
+      case 'dew': {
+        // 露珠瓶：圓圓的玻璃瓶身裝著淡綠的水，瓶口一個軟木塞
+        ctx.fillStyle = 'rgba(200,240,255,0.85)';
+        ctx.beginPath();
+        ctx.arc(6, 0, 7, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#8fe0b0';
+        ctx.beginPath();
+        ctx.arc(6, 0, 7, 0.35 * Math.PI, 1.65 * Math.PI, true);
+        ctx.fill();
+        ctx.strokeStyle = '#5a8fa8';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(6, 0, 7, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.fillStyle = 'rgba(200,240,255,0.85)';
+        ctx.fillRect(12, -2.5, 5, 5);
+        ctx.fillStyle = '#b07a44';
+        roundRect(ctx, 16, -3, 4, 6, 1.5);
+        ctx.fill();
+        ctx.fillStyle = 'rgba(255,255,255,0.8)';
+        ctx.beginPath();
+        ctx.arc(4, -3, 1.8, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
       case 'balloon': {
         // 投擲筒：粗短的綠色筒子，筒口塞著一顆水球
         ctx.fillStyle = '#5b8a4a';
@@ -1152,6 +1200,28 @@ export class Renderer {
   }
 
   /** 拋物線水球：地上是影子，球本身畫在飛行高度上。 */
+  /** 露珠水泡：半透明的大泡泡，輕輕晃動。 */
+  private drawBubble(x: number, y: number, id: number) {
+    const ctx = this.ctx;
+    const r = WEAPONS.dew.fire.radius;
+    const wob = Math.sin(this.time * 9 + id) * 0.08;
+    ctx.fillStyle = 'rgba(0,0,0,0.12)';
+    ctx.beginPath();
+    ctx.ellipse(x, y + r + 6, r * 0.7, r * 0.3, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(190,240,220,0.35)';
+    ctx.strokeStyle = 'rgba(220,255,240,0.9)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.ellipse(x, y, r * (1 + wob), r * (1 - wob), 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(255,255,255,0.85)';
+    ctx.beginPath();
+    ctx.ellipse(x - r * 0.35, y - r * 0.4, r * 0.25, r * 0.15, -0.6, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
   private drawBalloon(b: ViewBalloon) {
     const ctx = this.ctx;
     const h = b.falling ? (1 - b.progress) * 150 : Math.sin(b.progress * Math.PI) * 70;
@@ -1470,6 +1540,12 @@ export class Renderer {
         ctx.lineTo(pt.x, pt.y);
         ctx.stroke();
         ctx.lineCap = 'butt';
+      } else if (pt.kind === 'plus') {
+        // 治療的小十字，會往上飄
+        pt.vy -= 60 * dt;
+        const s = pt.size;
+        ctx.fillRect(pt.x - s, pt.y - s * 0.35, s * 2, s * 0.7);
+        ctx.fillRect(pt.x - s * 0.35, pt.y - s, s * 0.7, s * 2);
       } else if (pt.kind === 'drop') {
         // 水滴飛行時有一點拋物線高度
         const t = 1 - f;

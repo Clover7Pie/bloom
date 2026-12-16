@@ -28,6 +28,7 @@ export interface PlayerStats {
   kills: number;
   nestDamage: number;
   downs: number;
+  healed: number; // 治療：實際補給隊友的血量加水量（超過上限的不算）
 }
 
 export interface Player extends PlayerSlot {
@@ -93,7 +94,7 @@ export interface Nest {
  * 彈體。drop = 噴壺的水滴；balloon = 拋物線水球（地面位置直線移動，落地才結算）。
  * falling = 從空中直直落下（豪雨），fromUlt = 大絕產生的，淨化不集氣。
  */
-export type ProjectileKind = 'drop' | 'balloon' | 'jet';
+export type ProjectileKind = 'drop' | 'balloon' | 'jet' | 'bubble';
 
 export interface Projectile {
   id: number;
@@ -165,6 +166,8 @@ export type GameEvent =
   | { type: 'sporeBlown'; x: number; y: number } // 孢子被吹葉機吹散
   | { type: 'vines'; x: number; y: number; r: number } // 藤蔓牢籠的落點
   | { type: 'dashNest'; x: number; y: number } // 衝刺撞到巢穴
+  | { type: 'healed'; id: string; by: string; x: number; y: number } // 露珠水泡補給了隊友
+  | { type: 'blessed'; id: string; x: number; y: number } // 被甘霖補滿
   | { type: 'enemySpawn'; x: number; y: number }
   | { type: 'shot'; by: string; weapon: WeaponId; x: number; y: number; a: number }
   | { type: 'splash'; x: number; y: number; r: number }

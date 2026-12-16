@@ -218,6 +218,7 @@ export class HostSession implements GameSession {
         .filter((b) => b.kind === 'balloon')
         .map((b) => ({ id: b.id, x: round1(b.x), y: round1(b.y), p: Math.round(progressOf(b) * 100) / 100, f: b.falling ? 1 : 0 })),
       zones: game.zones.map((z) => ({ id: z.id, k: z.kind, x: round1(z.x), y: round1(z.y), r: z.r, l: round1(z.left) })),
+      bubbles: game.projectiles.filter((b) => b.kind === 'bubble').map((b) => ({ id: b.id, x: round1(b.x), y: round1(b.y) })),
       g,
       ev,
     };
@@ -238,6 +239,7 @@ export class HostSession implements GameSession {
         .filter((b) => b.kind === 'balloon')
         .map((b) => ({ id: b.id, x: b.x, y: b.y, progress: progressOf(b), falling: b.falling })),
       zones: game.zones.map((z) => ({ id: z.id, kind: z.kind, x: z.x, y: z.y, r: z.r, left: z.left })),
+      bubbles: game.projectiles.filter((b) => b.kind === 'bubble').map((b) => ({ id: b.id, x: b.x, y: b.y })),
       timeLeft: game.timeLeft,
     };
   }

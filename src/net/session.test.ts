@@ -381,6 +381,36 @@ describe('深根穿刺的預測', () => {
   });
 });
 
+describe('露珠瓶的同步', () => {
+  it('客戶端看得到飛行中的水泡；結算時所有人收到的結果都帶有治療統計', () => {
+    const { net, host, clients } = setup(['小明', '小華']);
+    host.pickWeapon('dew');
+    net.flush();
+    host.start();
+    net.flush();
+    const game = host.game!;
+    const [me, mate, other] = game.players;
+    other.y -= 300; // 出生點在房主右邊，先移開，免得水泡先打到他
+    mate.x = me.x + 150;
+    mate.y = me.y;
+    mate.hp = 40;
+    mate.sinceHurt = 0;
+    host.tick({ ...IDLE_INPUT, fire: true, aim: 0 });
+    net.flush();
+    for (let i = 0; i < 3; i++) tickAll(net, host, clients);
+    expect(clients[0].view(0)!.bubbles.length).toBeGreaterThan(0);
+    for (let i = 0; i < 30; i++) tickAll(net, host, clients);
+    const healed = me.stats.healed;
+    expect(healed).toBeGreaterThan(0);
+    game.timeLeft = 0.05;
+    for (let i = 0; i < 3; i++) tickAll(net, host, clients);
+    for (const c of clients) {
+      expect(c.result!.players[0].stats.healed).toBe(healed);
+      expect(c.result!.players[1].stats.healed).toBe(0);
+    }
+  });
+});
+
 describe('對局同步', () => {
   it('房主開始後，所有客戶端進入對局，初始地面與房主一致', () => {
     const { net, host, clients } = setup(['小明']);

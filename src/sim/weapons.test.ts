@@ -39,7 +39,7 @@ function throughput(weapon: WeaponId): number {
 }
 
 /** 已經實作完成的武器；吞吐量要在噴壺的 ±25% 內。 */
-const DONE: WeaponId[] = ['can', 'balloon', 'hose', 'jet', 'seeder', 'mister', 'blower', 'drill'];
+const DONE: WeaponId[] = ['can', 'balloon', 'hose', 'jet', 'seeder', 'mister', 'blower', 'drill', 'dew'];
 
 describe('選武器', () => {
   it('開局時每個玩家拿到自己選的武器，起始水量等於該武器的水量上限', () => {
@@ -1164,6 +1164,156 @@ describe('大絕：深根穿刺', () => {
     expect(p.dash).not.toBeNull();
     run(s, DT_TICKS(0.6));
     expect(p.x).toBeCloseTo(400 + U.distance, 0);
+  });
+});
+
+describe('露珠瓶', () => {
+  const W = WEAPONS.dew;
+
+  /** 露珠瓶玩家 a 在 (400, 400)，隊友 b（噴壺）在 (600, 400)。 */
+  function teamGame() {
+    const map = makeMap({ width: 1600, height: 800, spawn: { x: 400, y: 400, radius: 0 } });
+    const s = createGame({
+      players: [
+        { id: 'a', name: '阿花', color: 0, weapon: 'dew' },
+        { id: 'b', name: '阿草', color: 1, weapon: 'can' },
+      ],
+      seed: 1,
+      map,
+    });
+    const [a, b] = s.players;
+    a.x = 400;
+    a.y = 400;
+    b.x = 600;
+    b.y = 400;
+    return { s, a, b };
+  }
+
+  const shoot = (s: GameState) => {
+    step(s, { a: input({ fire: true, aim: 0 }) });
+    run(s, DT_TICKS(1.5));
+  };
+
+  it('水泡打到隊友時幫他回 15 血、補 20 水，記入治療統計', () => {
+    const { s, a, b } = teamGame();
+    b.hp = 50;
+    b.water = 30;
+    b.sinceHurt = 0;
+    shoot(s);
+    expect(b.hp).toBe(50 + W.fire.heal);
+    expect(b.water).toBeCloseTo(30 + W.fire.refill + (CONFIG.waterRefillIdle * (DT_TICKS(1.5) + 1)) / CONFIG.tickRate, 5);
+    expect(a.stats.healed).toBe(W.fire.heal + W.fire.refill);
+    expect(s.events.some((e) => e.type === 'healed' && e.id === 'b')).toBe(true);
+  });
+
+  it('補到上限後，多的部分不算進治療統計', () => {
+    const { s, a, b } = teamGame();
+    b.hp = CONFIG.maxHp - 5;
+    b.water = WEAPONS.can.waterMax; // 水已經滿了
+    b.sinceHurt = 0;
+    shoot(s);
+    expect(b.hp).toBe(CONFIG.maxHp);
+    expect(a.stats.healed).toBe(5);
+  });
+
+  it('打到怪物時讓牠減速', () => {
+    const s = openGame('dew');
+    placeAt(s, 400, 400);
+    const e = addEnemy(s, 'spitter', 560, 400);
+    e.hp = 999;
+    step(s, { a: input({ fire: true, aim: 0 }) });
+    run(s, DT_TICKS(0.8));
+    expect(e.slow).toBe(W.fire.slow);
+    expect(e.hp).toBe(999 - W.fire.damage);
+  });
+
+  it('落地時淨化一圈（飛行途中不淨化）', () => {
+    const s = openGame('dew');
+    placeAt(s, 400, 400);
+    step(s, { a: input({ fire: true, aim: 0 }) });
+    run(s, DT_TICKS(2));
+    const land = 400 + CONFIG.playerRadius + W.fire.range;
+    expect(s.ground.at(land, 400 + W.fire.splashRadius - 10)).toBe(PURIFIED);
+    expect(s.ground.at(land, 400 + W.fire.splashRadius + 16)).not.toBe(PURIFIED);
+    expect(s.ground.at(land - 120, 400)).not.toBe(PURIFIED); // 飛行途中不淨化
+  });
+
+  it('其他武器打到隊友沒有任何效果', () => {
+    const { s, b } = teamGame();
+    s.players[0].weapon = 'jet';
+    b.hp = 50;
+    b.sinceHurt = 0;
+    shoot(s);
+    expect(b.hp).toBe(50);
+  });
+
+  it('水泡不會補到自己，也不會補到倒地的隊友', () => {
+    const { s, a, b } = teamGame();
+    a.hp = 50;
+    a.sinceHurt = 0;
+    b.hp = 0;
+    b.downed = true;
+    b.respawnTimer = 99;
+    shoot(s);
+    expect(a.hp).toBe(50);
+    expect(b.hp).toBe(0);
+    expect(a.stats.healed).toBe(0);
+  });
+});
+
+describe('大絕：甘霖', () => {
+  function graceGame() {
+    const map = makeMap({ width: 3000, height: 800, spawn: { x: 400, y: 400, radius: 0 } });
+    const s = createGame({
+      players: [
+        { id: 'a', name: '阿花', color: 0, weapon: 'dew' },
+        { id: 'b', name: '阿草', color: 1, weapon: 'can' },
+        { id: 'c', name: '阿樹', color: 2, weapon: 'drill' },
+      ],
+      seed: 1,
+      map,
+    });
+    const [a, b, c] = s.players;
+    a.ult = 1;
+    return { s, a, b, c };
+  }
+
+  it('不分距離，全隊（包含自己）回滿血和水；甘霖的補給記入治療統計', () => {
+    const { s, a, b } = graceGame();
+    a.hp = 40;
+    a.water = 10;
+    b.x = 2800; // 很遠
+    b.hp = 30;
+    b.water = 50;
+    step(s, { a: input({ ult: true }) });
+    expect(a.hp).toBe(CONFIG.maxHp);
+    expect(a.water).toBe(WEAPONS.dew.waterMax);
+    expect(b.hp).toBe(CONFIG.maxHp);
+    expect(b.water).toBe(WEAPONS.can.waterMax);
+    expect(a.stats.healed).toBeGreaterThanOrEqual(70 + 50);
+    expect(s.events.filter((e) => e.type === 'blessed')).toHaveLength(3);
+  });
+
+  it('倒地的隊友在原地立刻復活，1.5 秒內不受傷', () => {
+    const { s, c } = graceGame();
+    c.x = 1500;
+    c.y = 300;
+    c.hp = 0;
+    c.downed = true;
+    c.respawnTimer = 3;
+    step(s, { a: input({ ult: true }) });
+    expect(c.downed).toBe(false);
+    expect(c.x).toBe(1500);
+    expect(c.y).toBe(300);
+    expect(c.hp).toBe(CONFIG.maxHp);
+    expect(c.water).toBe(WEAPONS.drill.waterMax);
+    expect(s.events.some((e) => e.type === 'playerRespawn' && e.id === 'c')).toBe(true);
+    run(s, DT_TICKS(1.4));
+    hurtPlayer(s, c, 30);
+    expect(c.hp).toBe(CONFIG.maxHp);
+    run(s, DT_TICKS(0.2));
+    hurtPlayer(s, c, 30);
+    expect(c.hp).toBe(CONFIG.maxHp - 30);
   });
 });
 

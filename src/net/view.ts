@@ -69,6 +69,7 @@ export interface View {
   nests: ViewNest[];
   spores: { id: number; x: number; y: number }[];
   balloons: ViewBalloon[];
+  bubbles: { id: number; x: number; y: number }[]; // 露珠水泡
   zones: ViewZone[];
   timeLeft: number;
 }

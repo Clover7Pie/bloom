@@ -67,7 +67,7 @@ const MENU_SONG: Song = {
 
 /** 按住攻擊時有持續水聲的武器（單發武器改用射擊音效）。 */
 export function hasSprayLoop(weapon: WeaponId): boolean {
-  return weapon !== 'balloon' && weapon !== 'jet';
+  return weapon !== 'balloon' && weapon !== 'jet' && weapon !== 'dew';
 }
 
 /** 持續水聲的濾波參數：中心頻率、Q 值、音量。 */
@@ -375,6 +375,15 @@ export class AudioEngine {
           [0, 0.12, 0.22].forEach((d) => this.tone(140 + d * 300, t + d, 0.12, 'square', 0.05 * v, this.sfxBus, 0.005, 90));
           break;
         }
+        case 'healed': {
+          // 露珠補給：兩聲清亮的叮咚（被補的人和施放者聽得最清楚）
+          const v = e.id === selfId || e.by === selfId ? 1 : near(e.x, e.y) * 0.6;
+          if (v > 0 && hits++ < 4) {
+            this.tone(midiHz(84), t, 0.25, 'sine', 0.12 * v, this.sfxBus, 0.005);
+            this.tone(midiHz(91), t + 0.07, 0.35, 'sine', 0.1 * v, this.sfxBus, 0.005);
+          }
+          break;
+        }
         case 'sporeLand': {
           const v = near(e.x, e.y);
           if (v > 0) this.tone(160, t, 0.2, 'sine', 0.2 * v, this.sfxBus, 0.003, 70);
@@ -423,6 +432,12 @@ export class AudioEngine {
         this.tone(180, t, 0.35, 'triangle', 0.15 * v, this.sfxBus, 0.01, 520);
         [67, 71, 74, 79, 83, 86].forEach((m, i) => this.tone(midiHz(m), t + 0.08 + i * 0.045, 0.28, 'triangle', 0.1 * v, this.sfxBus));
         break;
+      case 'dew':
+        // 甘霖：溫暖的和弦慢慢浮起＋一串往上的鐘聲（全隊都聽得到）
+        [60, 64, 67, 72].forEach((m) => this.tone(midiHz(m), t, 1.4, 'sine', 0.09, this.sfxBus, 0.15));
+        [79, 84, 88, 91, 96].forEach((m, i) => this.tone(midiHz(m), t + 0.2 + i * 0.09, 0.6, 'triangle', 0.07, this.sfxBus, 0.01));
+        this.noiseHit(t, 1.0, 0.08, 'highpass', 4000, this.sfxBus, 0.7, 8000);
+        break;
       case 'balloon':
         // 遠方雷聲＋往下掉的音
         this.noiseHit(t, 1.4, 0.3 * v, 'lowpass', 260, this.sfxBus, 0.8, 80);
@@ -441,6 +456,10 @@ export class AudioEngine {
         // 「咻」的高壓水聲
         this.noiseHit(t, 0.07, 0.12 * v, 'highpass', 3000, this.sfxBus);
         this.tone(1300, t, 0.06, 'square', 0.04 * v, this.sfxBus, 0.002, 700);
+        break;
+      case 'dew':
+        // 吹出泡泡：輕柔往上滑的「啵」
+        this.tone(380, t, 0.12, 'sine', 0.14 * v, this.sfxBus, 0.01, 760);
         break;
       case 'balloon':
         // 「啵」的投擲聲

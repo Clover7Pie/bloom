@@ -319,6 +319,22 @@ export const WEAPONS = {
     speedMul: 1,
     castRange: 0,
     ultArea: 0,
+    fire: {
+      interval: 1 / 3, // 每秒 3 發
+      speed: 260, // 慢速
+      range: 300,
+      radius: 12, // 水泡的命中半徑（大水泡）
+      heal: 15, // 打到隊友回多少血
+      refill: 20, // 打到隊友補多少水
+      damage: 10, // 打到怪物的傷害（主要用途是減速）
+      slow: 0.35, // 打到怪物的減速幅度
+      slowTime: 1.5,
+      splashRadius: 70, // 破掉時的淨化半徑（起始 50，依吞吐量測試調大）
+      water: 6, // 每發耗水
+    },
+    ult: {
+      reviveInvuln: 1.5, // 被甘霖復活的人有幾秒無敵
+    },
   },
   blower: {
     name: '吹葉機',

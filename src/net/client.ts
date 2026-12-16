@@ -282,6 +282,7 @@ export class ClientSession implements GameSession {
       spores: (latest?.spores ?? []).map((s) => ({ id: s.id, ...lerp('s', s.id, s.x, s.y) })),
       balloons: (latest?.balloons ?? []).map((b) => ({ id: b.id, progress: b.p, falling: b.f === 1, ...lerp('b', b.id, b.x, b.y) })),
       zones: (latest?.zones ?? []).map((z) => ({ id: z.id, kind: z.k, x: z.x, y: z.y, r: z.r, left: z.l })),
+      bubbles: (latest?.bubbles ?? []).map((b) => ({ id: b.id, ...lerp('u', b.id, b.x, b.y) })),
       timeLeft: latest?.timeLeft ?? mirror.timeLeft,
     };
   }
@@ -310,7 +311,9 @@ export class ClientSession implements GameSession {
           ? s.enemies.find((e) => e.id === id)
           : kind === 'b'
             ? s.balloons.find((b) => b.id === id)
-            : s.spores.find((x) => x.id === id);
+            : kind === 'u'
+              ? (s.bubbles ?? []).find((b) => b.id === id)
+              : s.spores.find((x) => x.id === id);
     return (kind: string, id: string | number, x: number, y: number) => {
       const pa = find(a, kind, id);
       const pb = find(b, kind, id);

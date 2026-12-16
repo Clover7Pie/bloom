@@ -150,6 +150,7 @@ export interface Snapshot {
   nests: NestSnap[];
   spores: SporeSnap[];
   balloons: BalloonSnap[];
+  bubbles: SporeSnap[]; // 露珠水泡（只要位置）
   zones: ZoneSnap[];
   g: CellDiff;
   ev: GameEvent[];
