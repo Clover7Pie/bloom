@@ -32,7 +32,7 @@ export function fireWeapon(state: GameState, p: Player, input: PlayerInput, dt: 
       if (p.water < minWaterToFire(p.weapon)) return false;
       p.beamAim = input.aim; // 鑽根機的水柱很短，直接跟著瞄準
       return fireBeam(state, p, p.beamAim, dt, DRILL.fire);
-    default:
+    case 'can':
       return fireCan(state, p, input, dt);
   }
 }
@@ -68,8 +68,11 @@ export function castUlt(state: GameState, p: Player, input: PlayerInput) {
     case 'drill':
       p.dash = { dx: Math.cos(input.aim), dy: Math.sin(input.aim), left: DRILL.ult.distance, hits: [] }; // 衝刺途中無敵
       break;
-    default:
+    case 'can':
       bloomUlt(state, p);
+      break;
+    default:
+      return unknownWeapon(p.weapon);
   }
   state.events.push({ type: 'ult', x: p.x, y: p.y, by: p.id, weapon: p.weapon, angle: input.aim });
 }
@@ -1000,9 +1003,14 @@ export function minWaterToFire(weapon: WeaponId): number {
       return WEAPONS.dew.fire.water;
     case 'spritzer':
       return WEAPONS.spritzer.fire.water;
-    default:
+    case 'can':
       return CONFIG.waterPerDroplet;
   }
+}
+
+/** 每把武器都要在 switch 裡有自己的 case；漏掉時在這裡編譯失敗。 */
+function unknownWeapon(weapon: never): never {
+  throw new Error(`未知的武器：${String(weapon)}`);
 }
 
 export function waterMaxOf(p: Pick<Player, 'weapon'>): number {

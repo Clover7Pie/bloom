@@ -476,9 +476,15 @@ export class AudioEngine {
         this.noiseHit(t, 1.4, 0.3 * v, 'lowpass', 260, this.sfxBus, 0.8, 80);
         [79, 76, 72, 67].forEach((m, i) => this.tone(midiHz(m), t + 0.05 + i * 0.09, 0.4, 'triangle', 0.1 * v, this.sfxBus));
         break;
-      default:
+      case 'can':
+        // 生命綻放
         this.noiseHit(t, 0.6, 0.25 * v, 'bandpass', 400, this.sfxBus, 1.5, 5000);
         [65, 69, 72, 77].forEach((m) => this.tone(midiHz(m), t + 0.05, 0.9, 'triangle', 0.12 * v, this.sfxBus, 0.05));
+        break;
+      default: {
+        const missing: never = weapon; // 每把武器都要有自己的大絕音效
+        void missing;
+      }
     }
   }
 

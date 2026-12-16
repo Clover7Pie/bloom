@@ -31,7 +31,7 @@ interface Ring {
 }
 
 /** 用「噴壺水滴」粒子表現攻擊的武器（有自己外觀的武器不在這裡）。 */
-const SPRAY_VISUAL = (w: WeaponId) => w !== 'balloon' && w !== 'hose' && w !== 'jet' && w !== 'seeder' && w !== 'mister' && w !== 'blower' && w !== 'dew';
+const SPRAY_VISUAL = (w: WeaponId) => w === 'can' || w === 'spritzer';
 
 /** 洪流之類的長條特效。 */
 interface Band {
@@ -373,11 +373,17 @@ export class Renderer {
         this.burst(x, y, 16, 'puff', 90, '#d8ecf5');
         this.shake = Math.max(this.shake, 4);
         break;
-      default:
+      case 'can':
+        // 生命綻放
         this.rings.push({ x, y, r0: 20, r1: CONFIG.ultRadius, life: 0.6, max: 0.6, color: '#c8ff9a', width: 14 });
         this.rings.push({ x, y, r0: 10, r1: CONFIG.ultRadius * 0.7, life: 0.45, max: 0.45, color: '#ffffff', width: 6 });
         this.burst(x, y, 46, 'petal', 260);
         this.shake = Math.max(this.shake, 10);
+        break;
+      default: {
+        const missing: never = weapon; // 每把武器都要有自己的大絕特效
+        void missing;
+      }
     }
   }
 
@@ -1144,7 +1150,7 @@ export class Renderer {
         ctx.fill();
         break;
       }
-      default: {
+      case 'can': {
         // 噴壺
         ctx.fillStyle = '#7fb3c9';
         roundRect(ctx, -4, -6, 12, 12, 3);
@@ -1157,6 +1163,11 @@ export class Renderer {
         ctx.moveTo(6, 0);
         ctx.lineTo(16, -3);
         ctx.stroke();
+        break;
+      }
+      default: {
+        const missing: never = p.weapon; // 每把武器都要有自己的外形
+        void missing;
       }
     }
     ctx.restore();

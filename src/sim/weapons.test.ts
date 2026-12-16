@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CONFIG, WEAPONS, type WeaponId } from '../config';
+import { CONFIG, WEAPON_IDS, WEAPONS, type WeaponId } from '../config';
 import { applyRoot, applySlow, applyVuln, hurtPlayer } from './combat';
 import { PURIFIED, WITHERED } from './ground';
 import { makeMap } from './map';
@@ -38,8 +38,6 @@ function throughput(weapon: WeaponId): number {
   return s.ground.purifiedCount;
 }
 
-/** 已經實作完成的武器；吞吐量要在噴壺的 ±25% 內。 */
-const DONE: WeaponId[] = ['can', 'balloon', 'hose', 'jet', 'seeder', 'mister', 'blower', 'drill', 'dew', 'spritzer'];
 
 describe('選武器', () => {
   it('開局時每個玩家拿到自己選的武器，起始水量等於該武器的水量上限', () => {
@@ -1512,7 +1510,11 @@ describe('淨化吞吐量', () => {
     expect(throughput('can')).toBe(base);
   });
 
-  for (const w of DONE) {
+  it('涵蓋全部 10 把武器', () => {
+    expect(WEAPON_IDS).toHaveLength(10);
+  });
+
+  for (const w of WEAPON_IDS) {
     it(`${w} 的淨化量在噴壺的 ±25% 內`, () => {
       const n = throughput(w);
       expect(n).toBeGreaterThanOrEqual(base * 0.75);
