@@ -290,6 +290,23 @@ export const WEAPONS = {
     speedMul: 0.9,
     castRange: 0,
     ultArea: 0,
+    fire: {
+      range: 90,
+      width: 30, // 水柱沿線的淨化與命中半徑（起始 14，依吞吐量測試調大）
+      tipRadius: 60, // 水柱末端的淨化半徑（起始 30，依吞吐量測試調大）
+      dps: 30, // 打怪物的每秒傷害
+      nestMul: 2.5, // 打巢穴的傷害倍率
+      waterPerSec: 14,
+    },
+    ult: {
+      distance: 320, // 最遠衝刺距離
+      speed: 1070, // 衝刺速度：約 0.3 秒衝完
+      pathRadius: 45, // 路徑的淨化半徑
+      damage: 60, // 路徑上每隻怪物受到的傷害（一次衝刺只打一次）
+      hitRadius: 10, // 路徑傷害判定：玩家身體外再多算幾像素
+      nestDamage: 400,
+      stall: 8, // 撞到的巢穴停擺幾秒（停止蔓延、停止生怪）
+    },
   },
   dew: {
     name: '露珠瓶',

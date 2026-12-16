@@ -42,6 +42,8 @@ export interface Player extends PlayerSlot {
   spraying: boolean;
   downed: boolean;
   buff: Buff | null;
+  invulnLeft: number; // 無敵剩餘秒數：期間不受任何傷害
+  dash: Dash | null; // 衝刺中（深根穿刺）
   respawnTimer: number;
   sprayCooldown: number;
   sinceHurt: number;
@@ -84,6 +86,7 @@ export interface Nest {
   spawnIndex: number;
   spreadAcc: number;
   noSpawnLeft: number; // 禁止生怪剩餘秒數（藤蔓牢籠）：期間不生怪，照常蔓延
+  stallLeft: number; // 停擺剩餘秒數（深根穿刺）：期間不蔓延也不生怪
 }
 
 /**
@@ -116,6 +119,14 @@ export interface Buff {
   kind: BuffKind;
   left: number; // 剩餘秒數
   rams?: { id: number; cd: number }[]; // 花海疾走：剛撞過的怪物與再撞的冷卻
+}
+
+/** 衝刺：朝 (dx, dy) 單位方向推進，left = 還能衝多遠。hits = 這次衝刺已經打過的怪物。 */
+export interface Dash {
+  dx: number;
+  dy: number;
+  left: number;
+  hits?: number[];
 }
 
 /** 場地效果：放在地上、持續一段時間的東西。擁有者倒地或離開後照常進行到結束。rain = 豪雨，fog = 晨霧。 */
@@ -153,6 +164,7 @@ export type GameEvent =
   | { type: 'sporeShot'; x: number; y: number }
   | { type: 'sporeBlown'; x: number; y: number } // 孢子被吹葉機吹散
   | { type: 'vines'; x: number; y: number; r: number } // 藤蔓牢籠的落點
+  | { type: 'dashNest'; x: number; y: number } // 衝刺撞到巢穴
   | { type: 'enemySpawn'; x: number; y: number }
   | { type: 'shot'; by: string; weapon: WeaponId; x: number; y: number; a: number }
   | { type: 'splash'; x: number; y: number; r: number }

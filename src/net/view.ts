@@ -16,6 +16,8 @@ export interface ViewPlayer extends PlayerSlot {
   spraying: boolean;
   downed: boolean;
   buff: Buff | null;
+  invulnerable: boolean;
+  dashing: boolean;
   respawnTimer: number;
 }
 
@@ -38,6 +40,7 @@ export interface ViewNest {
   maxHp: number;
   alive: boolean;
   noSpawn: boolean; // 被藤蔓牢籠禁止生怪
+  stalled: boolean; // 被深根穿刺撞到而停擺
 }
 
 export interface ViewBalloon {

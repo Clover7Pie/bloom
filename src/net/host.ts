@@ -206,11 +206,13 @@ export class HostSession implements GameSession {
         down: p.downed,
         bf: p.buff?.kind ?? null,
         bl: Math.round((p.buff?.left ?? 0) * 1000) / 1000, // 客戶端靠它算出強化在哪一格結束，精度要小於一格
+        iv: round1(p.invulnLeft),
+        ds: p.dash ? [p.dash.dx, p.dash.dy, p.dash.left] : null,
         rt: round1(p.respawnTimer),
         seq: p.lastSeq,
       })),
       enemies: game.enemies.map((e) => ({ id: e.id, k: e.kind, x: round1(e.x), y: round1(e.y), hp: Math.round(e.hp), sl: Math.round(e.slow * 100) / 100, ro: e.rootLeft > 0 ? 1 : 0, vu: e.vulnLeft > 0 ? 1 : 0 })),
-      nests: game.nests.map((n) => ({ id: n.id, hp: Math.round(n.hp), alive: n.alive, ns: round1(n.noSpawnLeft) })),
+      nests: game.nests.map((n) => ({ id: n.id, hp: Math.round(n.hp), alive: n.alive, ns: round1(n.noSpawnLeft), st: round1(n.stallLeft) })),
       spores: game.spores.map((s) => ({ id: s.id, x: round1(s.x), y: round1(s.y) })),
       balloons: game.projectiles
         .filter((b) => b.kind === 'balloon')
@@ -228,9 +230,9 @@ export class HostSession implements GameSession {
       map: game.map,
       ground: game.ground,
       selfId: HOST_ID,
-      players: game.players.map((p) => ({ ...p, buff: p.buff ? { ...p.buff } : null })),
+      players: game.players.map((p) => ({ ...p, buff: p.buff ? { ...p.buff } : null, invulnerable: p.invulnLeft > 0 || p.dash !== null, dashing: p.dash !== null })),
       enemies: game.enemies.map((e) => ({ id: e.id, kind: e.kind, x: e.x, y: e.y, hp: e.hp, slow: e.slow, rooted: e.rootLeft > 0, vulnerable: e.vulnLeft > 0 })),
-      nests: game.nests.map((n) => ({ id: n.id, x: n.x, y: n.y, hp: n.hp, maxHp: n.maxHp, alive: n.alive, noSpawn: n.alive && n.noSpawnLeft > 0 })),
+      nests: game.nests.map((n) => ({ id: n.id, x: n.x, y: n.y, hp: n.hp, maxHp: n.maxHp, alive: n.alive, noSpawn: n.alive && n.noSpawnLeft > 0, stalled: n.alive && n.stallLeft > 0 })),
       spores: game.spores.map((s) => ({ id: s.id, x: s.x, y: s.y })),
       balloons: game.projectiles
         .filter((b) => b.kind === 'balloon')

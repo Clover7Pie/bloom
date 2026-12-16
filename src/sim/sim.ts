@@ -4,7 +4,7 @@ import { Ground, PURIFIED, WITHERED } from './ground';
 import { MAIN_MAP, type MapDef } from './map';
 import { advanceBuff, movePlayer, resolveCircle, speedMulOf } from './movement';
 import { randRange } from './rng';
-import { castUlt, fireWeapon, updateBuff, updateProjectiles, updateZones, waterMaxOf } from './weapons';
+import { castUlt, dashPlayer, fireWeapon, updateBuff, updateProjectiles, updateZones, waterMaxOf } from './weapons';
 import {
   IDLE_INPUT,
   type Enemy,
@@ -70,6 +70,7 @@ export function createGame({ players, seed, map = MAIN_MAP }: CreateGameOptions)
       spawnIndex: 0,
       spreadAcc: 0,
       noSpawnLeft: 0,
+      stallLeft: 0,
     });
   }
   return state;
@@ -89,6 +90,8 @@ function newPlayer(slot: PlayerSlot, at: { x: number; y: number }): Player {
     spraying: false,
     downed: false,
     buff: null,
+    invulnLeft: 0,
+    dash: null,
     respawnTimer: 0,
     sprayCooldown: 0,
     sinceHurt: 999,
@@ -324,6 +327,12 @@ function updateSpores(state: GameState, dt: number) {
 
 function updateNest(state: GameState, n: Nest, dt: number) {
   const g = state.ground;
+  if (n.noSpawnLeft > 0) n.noSpawnLeft = Math.max(0, n.noSpawnLeft - dt);
+  if (n.stallLeft > 0) {
+    // 停擺：不蔓延、不生怪，生怪計時也停住
+    n.stallLeft = Math.max(0, n.stallLeft - dt);
+    return;
+  }
   n.spreadAcc += CONFIG.nestSpreadPerSec * state.difficulty.spread * dt;
   const nearNest = CONFIG.nestRadius + CONFIG.cellSize * 1.5;
   while (n.spreadAcc >= 1) {
@@ -337,8 +346,7 @@ function updateNest(state: GameState, n: Nest, dt: number) {
   }
 
   n.spawnTimer -= dt;
-  if (n.noSpawnLeft > 0) n.noSpawnLeft = Math.max(0, n.noSpawnLeft - dt);
-  else if (n.spawnTimer <= 0) {
+  if (n.spawnTimer <= 0 && n.noSpawnLeft <= 0) {
     const mine = state.enemies.filter((e) => e.nestId === n.id).length;
     if (mine < state.difficulty.spawnCap) {
       const pattern = CONFIG.nestSpawnPattern;
@@ -382,11 +390,13 @@ function updatePlayer(state: GameState, p: Player, input: PlayerInput, dt: numbe
   }
 
   p.buff = advanceBuff(p.buff, dt);
+  p.invulnLeft = Math.max(0, p.invulnLeft - dt);
   p.sinceHurt += dt;
   if (p.sinceHurt >= CONFIG.regenDelay) p.hp = Math.min(CONFIG.maxHp, p.hp + CONFIG.regenPerSec * dt);
 
-  movePlayer(p, input, state.ground, state.map, nestSolids(state), dt, speedMulOf(p));
-  if (input.ult && p.ult >= 1) castUlt(state, p, input);
+  if (p.dash) dashPlayer(state, p, dt);
+  else movePlayer(p, input, state.ground, state.map, nestSolids(state), dt, speedMulOf(p));
+  if (input.ult && p.ult >= 1 && !p.dash) castUlt(state, p, input);
   updateBuff(state, p, input, dt);
 
   const waterMax = waterMaxOf(p);

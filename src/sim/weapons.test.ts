@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { CONFIG, WEAPONS, type WeaponId } from '../config';
-import { applyRoot, applySlow, applyVuln } from './combat';
+import { applyRoot, applySlow, applyVuln, hurtPlayer } from './combat';
 import { PURIFIED } from './ground';
 import { makeMap } from './map';
 import { addEnemy, createGame, step } from './sim';
@@ -39,7 +39,7 @@ function throughput(weapon: WeaponId): number {
 }
 
 /** 已經實作完成的武器；吞吐量要在噴壺的 ±25% 內。 */
-const DONE: WeaponId[] = ['can', 'balloon', 'hose', 'jet', 'seeder', 'mister', 'blower'];
+const DONE: WeaponId[] = ['can', 'balloon', 'hose', 'jet', 'seeder', 'mister', 'blower', 'drill'];
 
 describe('選武器', () => {
   it('開局時每個玩家拿到自己選的武器，起始水量等於該武器的水量上限', () => {
@@ -990,6 +990,180 @@ describe('怪物的定身與易傷狀態', () => {
     applyVuln(e, 2);
     applyVuln(e, 1);
     expect(e.vulnLeft).toBe(2);
+  });
+});
+
+describe('鑽根機', () => {
+  const D = WEAPONS.drill;
+
+  it('很短的水柱：射程 90 內淨化，再遠就不淨化', () => {
+    const s = openGame('drill');
+    placeAt(s, 400, 400);
+    run(s, DT_TICKS(0.3), { a: input({ fire: true, aim: 0 }) });
+    expect(s.ground.at(400 + D.fire.range - 10, 400)).toBe(PURIFIED);
+    expect(s.ground.at(400 + D.fire.range + D.fire.tipRadius + 20, 400)).not.toBe(PURIFIED);
+  });
+
+  it('打巢穴的傷害是 2.5 倍，打怪物是普通傷害', () => {
+    const map = makeMap({ width: 1600, height: 800, spawn: { x: 100, y: 400, radius: 60 }, nests: [{ x: 480, y: 400 }] });
+    const s = createGame({ players: [{ id: 'a', name: '阿花', color: 0, weapon: 'drill' }], seed: 1, map });
+    placeAt(s, 400, 300);
+    const hp = s.nests[0].hp;
+    run(s, DT_TICKS(1), { a: input({ fire: true, aim: Math.atan2(100, 80) }) });
+    expect(s.nests[0].hp).toBeCloseTo(hp - D.fire.dps * 2.5, 0);
+    const t = openGame('drill');
+    placeAt(t, 400, 400);
+    const e = addEnemy(t, 'spitter', 460, 400);
+    e.hp = 999;
+    run(t, DT_TICKS(1), { a: input({ fire: true, aim: 0 }) });
+    expect(e.hp).toBeCloseTo(999 - D.fire.dps, 0);
+  });
+});
+
+describe('大絕：深根穿刺', () => {
+  const U = WEAPONS.drill.ult;
+
+  function dashGame(opts: Parameters<typeof makeMap>[0] = { width: 1600, height: 800 }) {
+    const map = makeMap({ spawn: { x: 400, y: 400, radius: 0 }, ...opts });
+    const s = createGame({ players: [{ id: 'a', name: '阿花', color: 0, weapon: 'drill' }], seed: 1, map });
+    const p = placeAt(s, 400, 400);
+    p.ult = 1;
+    const cast = () => step(s, { a: input({ ult: true, aim: 0 }) });
+    return { s, p, cast };
+  }
+
+  it('朝瞄準方向衝刺 320：路徑淨化並傷害怪物；路徑的淨化不集氣', () => {
+    const { s, p, cast } = dashGame();
+    const e = addEnemy(s, 'spitter', 560, 410);
+    e.hp = 999;
+    cast();
+    run(s, DT_TICKS(0.6));
+    expect(p.x).toBeCloseTo(400 + U.distance, 0);
+    expect(p.dash).toBeNull();
+    expect(s.ground.at(500, 400 + U.pathRadius - 12)).toBe(PURIFIED);
+    expect(s.ground.at(500, 400 + U.pathRadius + 24)).not.toBe(PURIFIED);
+    expect(e.hp).toBe(999 - U.damage);
+    expect(p.stats.purified).toBeGreaterThan(50);
+    expect(p.ult).toBe(0);
+  });
+
+  it('衝刺時忽略移動輸入', () => {
+    const { s, p, cast } = dashGame();
+    cast();
+    run(s, DT_TICKS(0.6), { a: input({ my: 1 }) });
+    expect(p.x).toBeCloseTo(400 + U.distance, 0);
+  });
+
+  it('撞到石牆就停下', () => {
+    const { s, p, cast } = dashGame({ width: 1600, height: 800, obstacles: [{ x: 560, y: 300, w: 32, h: 200, kind: 'wall' }] });
+    cast();
+    run(s, DT_TICKS(0.6));
+    expect(p.dash).toBeNull();
+    expect(p.x).toBeLessThanOrEqual(560 - CONFIG.playerRadius + 0.01);
+    expect(p.x).toBeGreaterThan(520);
+  });
+
+  it('貼著石牆平行衝刺，不會被當成撞牆', () => {
+    for (const wy of [300.3, 300.7, 301.1, 299.9]) {
+      const wall = { x: 300, y: wy, w: 600, h: 32.3, kind: 'wall' as const };
+      const { s, p, cast } = dashGame({ width: 1600, height: 800, obstacles: [wall] });
+      p.y = wall.y + wall.h + CONFIG.playerRadius + 3;
+      run(s, 3, { a: input({ my: -1 }) }); // 走過去貼著牆，讓碰撞把位置推到牆邊
+      const y = p.y;
+      cast();
+      run(s, DT_TICKS(0.6));
+      expect(p.x - 400).toBeCloseTo(U.distance, 0);
+      expect(p.y).toBeCloseTo(y, 5);
+    }
+  });
+
+  it('貼著巢穴往側面衝刺，不會被當成撞到巢穴', () => {
+    const { s, p, cast } = dashGame({ width: 1600, height: 800, nests: [{ x: 500.37, y: 300.21 }] });
+    p.x = 500.37;
+    p.y = 300.21 + CONFIG.nestRadius + CONFIG.playerRadius + 3;
+    run(s, 3, { a: input({ my: -1 }) }); // 貼上巢穴
+    const hp = s.nests[0].hp;
+    cast();
+    run(s, DT_TICKS(0.6));
+    expect(s.nests[0].hp).toBe(hp);
+    expect(s.nests[0].stallLeft).toBe(0);
+  });
+
+  it('撞牆提早停下時，無敵也跟著結束', () => {
+    const { s, p, cast } = dashGame({ width: 1600, height: 800, obstacles: [{ x: 430, y: 300, w: 32, h: 200, kind: 'wall' }] });
+    cast();
+    step(s, {});
+    step(s, {});
+    expect(p.dash).toBeNull();
+    p.hp = 50;
+    hurtPlayer(s, p, 5);
+    expect(p.hp).toBe(45);
+  });
+
+  it('撞到地圖邊界就停下', () => {
+    const { s, p, cast } = dashGame({ width: 600, height: 800 });
+    cast();
+    run(s, DT_TICKS(0.6));
+    expect(p.dash).toBeNull();
+    expect(p.x).toBeCloseTo(600 - CONFIG.playerRadius, 5);
+  });
+
+  it('衝刺途中無敵，不受任何傷害；無敵結束後照常受傷', () => {
+    const { s, p, cast } = dashGame();
+    p.hp = 1;
+    p.sinceHurt = 0;
+    const bug = addEnemy(s, 'bug', 420, 400); // 施放的那一格就貼在身上
+    bug.hp = 9999;
+    cast();
+    run(s, DT_TICKS(0.25));
+    expect(p.hp).toBe(1);
+    expect(p.downed).toBe(false);
+    expect(s.events.some((e) => e.type === 'playerHurt')).toBe(false);
+    run(s, DT_TICKS(0.3));
+    expect(p.invulnLeft).toBe(0);
+    hurtPlayer(s, p, 5);
+    expect(p.downed).toBe(true);
+  });
+
+  it('撞到巢穴時停下，造成 400 傷害；巢穴 8 秒內不蔓延也不生怪，時間到後恢復', () => {
+    const { s, p, cast } = dashGame({ width: 1600, height: 800, nests: [{ x: 700, y: 400 }] });
+    const n = s.nests[0];
+    n.hp = 2000;
+    n.spawnTimer = 0.5;
+    cast();
+    run(s, DT_TICKS(0.5));
+    expect(p.dash).toBeNull();
+    expect(p.x).toBeLessThan(700 - CONFIG.nestRadius - CONFIG.playerRadius + 1);
+    expect(n.hp).toBe(2000 - U.nestDamage);
+    expect(s.events.some((e) => e.type === 'dashNest')).toBe(true);
+    p.x = 100; // 走開，免得自己的淨化干擾
+    s.ground.paint(700, 400, 300, PURIFIED);
+    const green = s.ground.purifiedCount;
+    run(s, DT_TICKS(U.stall - 1));
+    expect(s.enemies).toHaveLength(0);
+    expect(s.ground.purifiedCount).toBe(green);
+    run(s, DT_TICKS(2));
+    expect(s.enemies.length).toBeGreaterThan(0);
+    expect(s.ground.purifiedCount).toBeLessThan(green);
+  });
+
+  it('巢穴的停擺取較長的時間', () => {
+    const { s, cast } = dashGame({ width: 1600, height: 800, nests: [{ x: 700, y: 400 }] });
+    s.nests[0].stallLeft = 20;
+    cast();
+    run(s, DT_TICKS(0.5));
+    expect(s.nests[0].stallLeft).toBeGreaterThan(19);
+  });
+
+  it('衝刺途中受到致命傷害也不會倒地，衝刺照常進行', () => {
+    const { s, p, cast } = dashGame();
+    cast();
+    expect(p.dash).not.toBeNull();
+    hurtPlayer(s, p, 999);
+    expect(p.downed).toBe(false);
+    expect(p.dash).not.toBeNull();
+    run(s, DT_TICKS(0.6));
+    expect(p.x).toBeCloseTo(400 + U.distance, 0);
   });
 });
 

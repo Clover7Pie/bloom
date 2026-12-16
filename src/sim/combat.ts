@@ -129,7 +129,7 @@ export function distToSegment(px: number, py: number, x0: number, y0: number, x1
 }
 
 export function hurtPlayer(state: GameState, p: Player, amount: number) {
-  if (p.downed) return;
+  if (p.downed || p.invulnLeft > 0 || p.dash) return; // 衝刺途中也無敵
   p.hp -= amount;
   p.sinceHurt = 0;
   state.events.push({ type: 'playerHurt', id: p.id });
@@ -139,6 +139,7 @@ export function hurtPlayer(state: GameState, p: Player, amount: number) {
   p.submerged = false;
   p.spraying = false;
   p.buff = null; // 自身強化在倒地時結束
+  p.dash = null; // 衝刺也是
   p.respawnTimer = CONFIG.respawnTime;
   p.stats.downs++;
   state.events.push({ type: 'playerDown', id: p.id, x: p.x, y: p.y });

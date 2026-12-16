@@ -93,6 +93,8 @@ export interface PlayerSnap {
   down: boolean;
   bf: BuffKind | null; // 自身強化
   bl: number; // 自身強化剩餘秒數
+  iv: number; // 無敵剩餘秒數
+  ds: [number, number, number] | null; // 衝刺：方向 x、方向 y、剩餘距離（客戶端重播要用，不取整）
   rt: number; // 復活倒數
   seq: number; // 房主已處理到的輸入序號
 }
@@ -113,6 +115,7 @@ export interface NestSnap {
   hp: number;
   alive: boolean;
   ns: number; // 禁止生怪剩餘秒數
+  st: number; // 停擺剩餘秒數
 }
 
 export interface SporeSnap {

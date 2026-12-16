@@ -326,6 +326,61 @@ describe('花海疾走的預測', () => {
   });
 });
 
+describe('深根穿刺的預測', () => {
+  it('有延遲時，衝刺由房主施放；客戶端從快照得知後校正，位置和房主一致', () => {
+    const { net, host, clients } = setup(['小明']);
+    clients[0].pickWeapon('drill');
+    net.flush();
+    host.start();
+    net.flush();
+    const c = clients[0];
+    const hostClient = () => host.game!.players.find((p) => p.id === c.selfId)!;
+    let now = 0;
+    const self = () => c.view((now += 60_000))!.players.find((p) => p.id === c.selfId)!;
+    self();
+    hostClient().ult = 1;
+    c.tick(move({ ult: true, aim: -Math.PI / 2 }));
+    for (let i = 0; i < 6; i++) c.tick(move({ mx: 1 })); // 衝刺期間的移動輸入會被忽略
+    net.flush();
+    for (let i = 0; i < 2; i++) host.tick(IDLE_INPUT); // 房主施放並開始衝刺
+    net.flush();
+    expect(hostClient().dash).not.toBeNull();
+    const predicted = self();
+    for (let i = 0; i < 5; i++) host.tick(IDLE_INPUT); // 處理完剩下的 5 個輸入（衝刺還在途中）
+    net.flush();
+    expect(predicted.x).toBeCloseTo(hostClient().x, 3);
+    expect(predicted.y).toBeCloseTo(hostClient().y, 3);
+    expect(self().y).toBeCloseTo(hostClient().y, 3);
+    for (let i = 0; i < 8; i++) tickAll(net, host, clients, [{ mx: 1 }]); // 衝刺結束，恢復走路
+    expect(hostClient().dash).toBeNull();
+    expect(self().x).toBeCloseTo(hostClient().x, 3);
+    expect(self().y).toBeCloseTo(hostClient().y, 3);
+  });
+
+  it('客戶端看得到衝刺中的無敵，以及停擺中的巢穴', () => {
+    const { net, host, clients } = setup(['小明']);
+    host.pickWeapon('drill');
+    net.flush();
+    host.start();
+    net.flush();
+    const game = host.game!;
+    const me = game.players[0];
+    const nest = game.nests[1];
+    me.x = nest.x;
+    me.y = nest.y + 150;
+    me.ult = 1;
+    host.tick({ ...IDLE_INPUT, ult: true, aim: -Math.PI / 2 });
+    net.flush();
+    host.tick(IDLE_INPUT);
+    net.flush();
+    expect(clients[0].view(0)!.players.find((p) => p.id === 'h')!.invulnerable).toBe(true);
+    for (let i = 0; i < 6; i++) tickAll(net, host, clients);
+    const v = clients[0].view(0)!;
+    expect(v.nests.find((n) => n.id === nest.id)!.stalled).toBe(true);
+    expect(v.nests.filter((n) => n.stalled)).toHaveLength(1);
+  });
+});
+
 describe('對局同步', () => {
   it('房主開始後，所有客戶端進入對局，初始地面與房主一致', () => {
     const { net, host, clients } = setup(['小明']);

@@ -245,6 +245,12 @@ export class Renderer {
         case 'enemyHit':
           this.burst(e.x, e.y, 3, 'speck', 90, '#ffffff');
           break;
+        case 'dashNest':
+          this.rings.push({ x: e.x, y: e.y, r0: 20, r1: CONFIG.nestRadius * 2.4, life: 0.5, max: 0.5, color: '#ffe0a0', width: 14 });
+          this.burst(e.x, e.y, 30, 'speck', 300, '#8a6438');
+          this.burst(e.x, e.y, 16, 'puff', 140, PALETTE.blight);
+          this.shake = Math.max(this.shake, 14);
+          break;
         case 'sporeBlown':
           this.burst(e.x, e.y, 8, 'puff', 140, '#b98ad0');
           this.burst(e.x, e.y, 6, 'speck', 180, '#ffffff');
@@ -306,6 +312,12 @@ export class Renderer {
         this.shake = Math.max(this.shake, 8);
         break;
       }
+      case 'drill':
+        // 深根穿刺：起跑時腳下炸開泥土
+        this.rings.push({ x, y, r0: 8, r1: 50, life: 0.3, max: 0.3, color: '#d9b77a', width: 8 });
+        this.burst(x, y, 16, 'speck', 220, '#8a6438');
+        this.shake = Math.max(this.shake, 5);
+        break;
       case 'blower':
         // 藤蔓牢籠：施放時身邊捲起一陣風（藤蔓本身由 vines 事件畫）
         this.burst(x, y, 14, 'speck', 200, '#e4f4ff');
@@ -425,6 +437,7 @@ export class Renderer {
     for (const n of view.nests) {
       this.drawNest(n.x, n.y, n.hp / n.maxHp, n.alive);
       if (n.noSpawn) this.drawVines(n.x, n.y, CONFIG.nestRadius + 4, n.id);
+      if (n.stalled) this.drawStalled(n.x, n.y, n.id);
     }
     for (const sp of view.spores) this.drawSpore(sp.x, sp.y);
     for (const e of view.enemies) {
@@ -648,6 +661,32 @@ export class Renderer {
     if (frac < 1) this.hpBar(x, y - r - 12, 32, frac, '#e05ad8');
   }
 
+  /** 停擺中的巢穴：蓋上一層灰，插著鑽根機留下的木根，核心不再發光。 */
+  private drawStalled(x: number, y: number, seed: number) {
+    const ctx = this.ctx;
+    const R = CONFIG.nestRadius;
+    ctx.fillStyle = 'rgba(60,55,50,0.45)';
+    ctx.beginPath();
+    ctx.arc(x, y, R * 0.95, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#8a6438';
+    ctx.lineCap = 'round';
+    for (let k = 0; k < 3; k++) {
+      const a = hash01(seed * 3 + k) * Math.PI * 2;
+      ctx.lineWidth = 6 - k;
+      ctx.beginPath();
+      ctx.moveTo(x + Math.cos(a) * R * 1.2, y + Math.sin(a) * R * 1.2);
+      ctx.lineTo(x + Math.cos(a) * R * 0.2, y + Math.sin(a) * R * 0.2);
+      ctx.stroke();
+    }
+    ctx.lineCap = 'butt';
+    ctx.fillStyle = 'rgba(255,255,255,0.8)';
+    ctx.font = 'bold 13px "Noto Sans TC", "Microsoft JhengHei", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('z', x + 18, y - R - 4 - Math.sin(this.time * 2) * 4);
+    ctx.fillText('z', x + 28, y - R - 16 - Math.sin(this.time * 2 + 1) * 4);
+  }
+
   /** 藤蔓纏繞：幾條綠色的藤蔓繞著身體，上面長著葉子。 */
   private drawVines(x: number, y: number, r: number, seed: number) {
     const ctx = this.ctx;
@@ -746,6 +785,26 @@ export class Renderer {
     }
 
     ctx.globalAlpha = p.downed ? 0.45 : 1;
+    if (p.dashing) {
+      // 衝刺：身後一串殘影與飛濺的泥土
+      for (let k = 1; k <= 3; k++) {
+        ctx.globalAlpha = 0.25 / k;
+        ctx.fillStyle = PLAYER_COLORS[p.color % 4];
+        ctx.beginPath();
+        ctx.arc(p.x - Math.cos(p.aim) * k * 14, p.y - Math.sin(p.aim) * k * 14, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = p.downed ? 0.45 : 1;
+      if (Math.random() < 0.8) this.burst(p.x, p.y, 2, 'speck', 120, Math.random() < 0.5 ? '#8a6438' : PALETTE.grassLight);
+    }
+    if (p.invulnerable) {
+      // 無敵：一圈閃亮的金色外光
+      ctx.strokeStyle = `rgba(255,230,140,${0.55 + Math.sin(this.time * 16) * 0.3})`;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, r + 6, 0, Math.PI * 2);
+      ctx.stroke();
+    }
     if (p.buff?.kind === 'torrent') {
       // 激流穿透：身上一圈脈動的水光
       const pulse = 1 + Math.sin(this.time * 14) * 0.12;
@@ -848,6 +907,32 @@ export class Renderer {
     ctx.translate(p.x + Math.cos(p.aim) * (r - 2), p.y + Math.sin(p.aim) * (r - 2));
     ctx.rotate(p.aim);
     switch (p.weapon) {
+      case 'drill': {
+        // 鑽根機：深綠色握把＋灰色的螺旋鑽頭
+        ctx.fillStyle = '#3d6b3a';
+        roundRect(ctx, -6, -6, 12, 12, 3);
+        ctx.fill();
+        ctx.fillStyle = '#9aa3aa';
+        ctx.beginPath();
+        ctx.moveTo(5, -6);
+        ctx.lineTo(24, 0);
+        ctx.lineTo(5, 6);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = '#5b6268';
+        ctx.lineWidth = 1.5;
+        const spin = (this.time * (p.spraying ? 30 : 4)) % 6;
+        for (let k = 0; k < 3; k++) {
+          const t = 6 + k * 6 + spin;
+          if (t > 22) continue;
+          const h = 6 * (1 - (t - 5) / 19);
+          ctx.beginPath();
+          ctx.moveTo(t, -h);
+          ctx.lineTo(t + 3, h);
+          ctx.stroke();
+        }
+        break;
+      }
       case 'blower': {
         // 吹葉機：橘色機身＋長長的吹管
         ctx.fillStyle = '#e8862a';
@@ -989,9 +1074,9 @@ export class Renderer {
 
   /** 澆花水管的水柱：從槍口畫到被石牆或巢穴擋住的地方。 */
   private drawBeam(p: ViewPlayer, view: View) {
-    if (p.weapon !== 'hose' || !p.spraying || p.submerged || p.downed) return;
+    if ((p.weapon !== 'hose' && p.weapon !== 'drill') || !p.spraying || p.submerged || p.downed) return;
     const ctx = this.ctx;
-    const f = WEAPONS.hose.fire;
+    const f = p.weapon === 'drill' ? { ...WEAPONS.drill.fire, width: WEAPONS.drill.fire.width * 0.55 } : WEAPONS.hose.fire; // 鑽根機的水柱畫細一點，淨化範圍另外有末端水花
     const end = beamEnd(view.ground, view.nests, p.x, p.y, p.beamAim, f.range);
     const muzzle = CONFIG.playerRadius + 12;
     const sx = p.x + Math.cos(p.beamAim) * muzzle;

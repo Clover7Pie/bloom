@@ -3,6 +3,7 @@
 import { CONFIG, WEAPONS, type WeaponId } from '../config';
 import { BLOCKED, type Ground } from './ground';
 import { applyRoot, applySlow, applyVuln, damageEnemy, damageNest, distToSegment, enemyRadius, purifyBy, purifyLine, purifySector } from './combat';
+import { stepDash } from './movement';
 import { randRange } from './rng';
 import type { GameState, Player, PlayerInput, Projectile, Zone } from './types';
 
@@ -23,6 +24,10 @@ export function fireWeapon(state: GameState, p: Player, input: PlayerInput, dt: 
       return fireMister(state, p, input, dt);
     case 'blower':
       return fireBlower(state, p, input, dt);
+    case 'drill':
+      if (p.water < minWaterToFire(p.weapon)) return false;
+      p.beamAim = input.aim; // 鑽根機的水柱很短，直接跟著瞄準
+      return fireBeam(state, p, p.beamAim, dt, DRILL.fire);
     default:
       return fireCan(state, p, input, dt);
   }
@@ -49,6 +54,9 @@ export function castUlt(state: GameState, p: Player, input: PlayerInput) {
       break;
     case 'blower':
       cageUlt(state, p, input);
+      break;
+    case 'drill':
+      p.dash = { dx: Math.cos(input.aim), dy: Math.sin(input.aim), left: DRILL.ult.distance, hits: [] }; // 衝刺途中無敵
       break;
     default:
       bloomUlt(state, p);
@@ -527,6 +535,38 @@ function cageUlt(state: GameState, p: Player, input: PlayerInput) {
   state.events.push({ type: 'vines', x: c.x, y: c.y, r: u.radius });
 }
 
+// ── 鑽根機 ──
+
+const DRILL = WEAPONS.drill;
+
+/**
+ * 深根穿刺的衝刺一格：推進（共用的移動模組），沿路淨化（不集氣）並打路上的怪物（每隻一次）；
+ * 撞到巢穴就對它造成重創並讓它停擺。衝完或撞到東西就結束。
+ */
+export function dashPlayer(state: GameState, p: Player, dt: number) {
+  const dash = p.dash!;
+  const u = DRILL.ult;
+  const x0 = p.x;
+  const y0 = p.y;
+  const alive = state.nests.filter((n) => n.alive);
+  const hitNest = stepDash(p, dash, state.map, alive.map((n) => ({ x: n.x, y: n.y, r: CONFIG.nestRadius })), dt);
+  purifyLine(state, p.id, x0, y0, p.x, p.y, u.pathRadius, true);
+  const hits = (dash.hits ??= []);
+  for (const e of [...state.enemies]) {
+    if (hits.includes(e.id) || distToSegment(e.x, e.y, x0, y0, p.x, p.y) > CONFIG.playerRadius + enemyRadius(e) + u.hitRadius) continue;
+    hits.push(e.id);
+    state.events.push({ type: 'enemyHit', x: e.x, y: e.y });
+    damageEnemy(state, e, u.damage, p.id);
+  }
+  if (hitNest >= 0) {
+    const n = alive[hitNest];
+    n.stallLeft = Math.max(n.stallLeft, u.stall);
+    state.events.push({ type: 'dashNest', x: n.x, y: n.y });
+    damageNest(state, n, u.nestDamage, p.id);
+  }
+  if (dash.left <= 0) p.dash = null;
+}
+
 // ── 水球投擲器 ──
 
 const BALLOON = WEAPONS.balloon;
@@ -694,6 +734,8 @@ export function minWaterToFire(weapon: WeaponId): number {
       return WEAPONS.mister.fire.waterPerSec / CONFIG.tickRate;
     case 'blower':
       return WEAPONS.blower.fire.waterPerSec / CONFIG.tickRate;
+    case 'drill':
+      return WEAPONS.drill.fire.waterPerSec / CONFIG.tickRate;
     default:
       return CONFIG.waterPerDroplet;
   }
