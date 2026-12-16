@@ -1,4 +1,5 @@
 // 全部用 WebAudio 即時合成的音效與配樂，沒有外部音檔。
+import type { WeaponId } from '../config';
 import type { GameEvent } from '../sim/types';
 
 type Track = 'menu' | 'match' | null;
@@ -62,6 +63,22 @@ const MENU_SONG: Song = {
   drums: false,
   bassOctave: -12,
   arpOctave: 12,
+};
+
+/** 按住攻擊時有持續水聲的武器（單發武器改用射擊音效）。 */
+export function hasSprayLoop(weapon: WeaponId): boolean {
+  return weapon !== 'balloon' && weapon !== 'jet' && weapon !== 'dew';
+}
+
+/** 持續水聲的濾波參數：中心頻率、Q 值、音量。 */
+const SPRAY_LOOPS: Partial<Record<WeaponId, { freq: number; q: number; gain: number }>> = {
+  can: { freq: 2600, q: 0.6, gain: 0.09 },
+  hose: { freq: 1300, q: 0.6, gain: 0.12 }, // 水柱比較低沉
+  seeder: { freq: 5200, q: 1.8, gain: 0.04 }, // 種子的沙沙聲：又細又輕
+  mister: { freq: 7500, q: 0.35, gain: 0.08 }, // 霧化的嘶嘶聲：高頻、頻寬很寬
+  blower: { freq: 700, q: 0.45, gain: 0.13 }, // 吹葉機的風聲：低沉的轟轟聲
+  drill: { freq: 220, q: 6, gain: 0.16 }, // 鑽頭的嗡嗡聲：窄頻、低沉
+  spritzer: { freq: 3800, q: 1.1, gain: 0.05 }, // 連發噴瓶：細細的水霧聲，主要靠連射的噠噠聲
 };
 
 export class AudioEngine {
@@ -217,8 +234,10 @@ export class AudioEngine {
 
   // ── 音效 ──
 
-  /** 自己在噴灑時持續的水聲。 */
-  setSpraying(on: boolean) {
+  private sprayFilter: BiquadFilterNode | null = null;
+
+  /** 自己在噴灑時持續的水聲；水管的水柱比較低沉。 */
+  setSpraying(on: boolean, weapon: WeaponId = 'can') {
     const ctx = this.ctx;
     if (!ctx) return;
     if (!this.sprayGain) {
@@ -229,12 +248,37 @@ export class AudioEngine {
       f.type = 'bandpass';
       f.frequency.value = 2600;
       f.Q.value = 0.6;
+      this.sprayFilter = f;
       this.sprayGain = ctx.createGain();
       this.sprayGain.gain.value = 0;
       src.connect(f).connect(this.sprayGain).connect(this.sfxBus);
       src.start();
     }
-    this.sprayGain.gain.setTargetAtTime(on ? 0.09 : 0, ctx.currentTime, 0.03);
+    const loop = SPRAY_LOOPS[weapon] ?? SPRAY_LOOPS.can!;
+    this.sprayFilter?.frequency.setTargetAtTime(loop.freq, ctx.currentTime, 0.05);
+    this.sprayFilter?.Q.setTargetAtTime(loop.q, ctx.currentTime, 0.05);
+    this.sprayGain.gain.setTargetAtTime(on ? loop.gain : 0, ctx.currentTime, 0.03);
+    if (on && weapon === 'seeder') this.seedPatter(ctx.currentTime);
+    if (on && weapon === 'spritzer') this.spritzPatter(ctx.currentTime);
+  }
+
+  private nextSpritz = 0;
+
+  /** 連發噴瓶：每秒 20 下又短又脆的「噠」。 */
+  private spritzPatter(t: number) {
+    if (t < this.nextSpritz) return;
+    this.nextSpritz = (t - this.nextSpritz > 0.1 ? t : this.nextSpritz) + 0.05; // 照固定節奏排下一下；停過一陣子就從現在重新起算，不補打
+    this.noiseHit(t, 0.025, 0.07, 'bandpass', 3200 + Math.random() * 800, this.sfxBus, 2);
+    this.tone(1500 + Math.random() * 200, t, 0.02, 'square', 0.015, this.sfxBus, 0.001);
+  }
+
+  private nextPatter = 0;
+
+  /** 撒種：沙沙聲之外，再隨機點幾下種子落地的細碎聲。 */
+  private seedPatter(t: number) {
+    if (t < this.nextPatter) return;
+    this.nextPatter = t + 0.05 + Math.random() * 0.07;
+    this.noiseHit(t, 0.03, 0.05, 'highpass', 4500 + Math.random() * 2500, this.sfxBus);
   }
 
   submerge() {
@@ -292,10 +336,20 @@ export class AudioEngine {
           this.noiseHit(t, 0.6, 0.25, 'lowpass', 900, this.sfxBus, 1, 120);
           [84, 88, 91, 96].forEach((m, i) => this.tone(midiHz(m), t + 0.15 + i * 0.07, 0.4, 'triangle', 0.15, this.sfxBus));
           break;
-        case 'ult': {
-          const v = Math.max(0.3, near(e.x, e.y));
-          this.noiseHit(t, 0.6, 0.25 * v, 'bandpass', 400, this.sfxBus, 1.5, 5000);
-          [65, 69, 72, 77].forEach((m) => this.tone(midiHz(m), t + 0.05, 0.9, 'triangle', 0.12 * v, this.sfxBus, 0.05));
+        case 'ult':
+          this.ult(e.weapon, t, Math.max(0.3, near(e.x, e.y)));
+          break;
+        case 'shot': {
+          const v = e.by === selfId ? 1 : near(e.x, e.y) * 0.6;
+          if (v > 0) this.shot(e.weapon, t, v);
+          break;
+        }
+        case 'splash': {
+          const v = near(e.x, e.y);
+          if (v > 0 && hits++ < 4) {
+            this.noiseHit(t, 0.22, 0.16 * v, 'lowpass', 1400, this.sfxBus, 1, 300);
+            this.tone(340, t, 0.16, 'sine', 0.14 * v, this.sfxBus, 0.003, 110);
+          }
           break;
         }
         case 'playerHurt':
@@ -312,6 +366,50 @@ export class AudioEngine {
           if (v > 0) this.noiseHit(t, 0.15, 0.12 * v, 'lowpass', 600, this.sfxBus);
           break;
         }
+        case 'dashNest': {
+          // 撞擊巢穴：沉重的一擊＋碎裂聲
+          const v = Math.max(0.4, near(e.x, e.y));
+          this.tone(90, t, 0.5, 'sine', 0.45 * v, this.sfxBus, 0.002, 35);
+          this.noiseHit(t, 0.4, 0.3 * v, 'lowpass', 1800, this.sfxBus, 1, 200);
+          this.tone(160, t + 0.04, 0.25, 'square', 0.08 * v, this.sfxBus, 0.002, 60);
+          break;
+        }
+        case 'sporeBlown': {
+          const v = near(e.x, e.y);
+          if (v > 0 && hits++ < 4) this.noiseHit(t, 0.18, 0.14 * v, 'bandpass', 1600, this.sfxBus, 1.2, 400);
+          break;
+        }
+        case 'vines': {
+          // 藤蔓從地面竄出、勒緊：低沉的嘎吱聲
+          const v = Math.max(0.3, near(e.x, e.y));
+          this.tone(70, t, 0.7, 'sawtooth', 0.12 * v, this.sfxBus, 0.02, 45);
+          this.noiseHit(t, 0.5, 0.15 * v, 'lowpass', 500, this.sfxBus, 2, 150);
+          [0, 0.12, 0.22].forEach((d) => this.tone(140 + d * 300, t + d, 0.12, 'square', 0.05 * v, this.sfxBus, 0.005, 90));
+          break;
+        }
+        case 'summonGone': {
+          const v = near(e.x, e.y);
+          if (v <= 0) break;
+          if (e.killed) {
+            // 向日葵被打死：往下垂的哀鳴＋折斷聲
+            this.tone(660, t, 0.6, 'triangle', 0.18 * v, this.sfxBus, 0.005, 160);
+            this.noiseHit(t, 0.18, 0.15 * v, 'bandpass', 1200, this.sfxBus, 1.5, 300);
+          } else {
+            // 時間到：輕輕的兩聲往下
+            this.tone(midiHz(79), t, 0.3, 'sine', 0.08 * v, this.sfxBus, 0.01);
+            this.tone(midiHz(72), t + 0.12, 0.4, 'sine', 0.07 * v, this.sfxBus, 0.01);
+          }
+          break;
+        }
+        case 'healed': {
+          // 露珠補給：兩聲清亮的叮咚（被補的人和施放者聽得最清楚）
+          const v = e.id === selfId || e.by === selfId ? 1 : near(e.x, e.y) * 0.6;
+          if (v > 0 && hits++ < 4) {
+            this.tone(midiHz(84), t, 0.25, 'sine', 0.12 * v, this.sfxBus, 0.005);
+            this.tone(midiHz(91), t + 0.07, 0.35, 'sine', 0.1 * v, this.sfxBus, 0.005);
+          }
+          break;
+        }
         case 'sporeLand': {
           const v = near(e.x, e.y);
           if (v > 0) this.tone(160, t, 0.2, 'sine', 0.2 * v, this.sfxBus, 0.003, 70);
@@ -320,6 +418,95 @@ export class AudioEngine {
         default:
           break;
       }
+    }
+  }
+
+  /** 各武器的大絕音效。 */
+  private ult(weapon: WeaponId, t: number, v: number) {
+    switch (weapon) {
+      case 'jet':
+        // 加壓：快速往上衝的音＋嘶嘶聲
+        this.tone(220, t, 0.45, 'sawtooth', 0.1 * v, this.sfxBus, 0.01, 1400);
+        this.noiseHit(t, 0.5, 0.2 * v, 'highpass', 1500, this.sfxBus, 0.8, 6000);
+        [72, 79, 84].forEach((m, i) => this.tone(midiHz(m), t + 0.3 + i * 0.06, 0.3, 'square', 0.06 * v, this.sfxBus));
+        break;
+      case 'hose':
+        // 洪流：由低到高衝出去的水聲＋上行音階
+        this.noiseHit(t, 1.0, 0.32 * v, 'bandpass', 250, this.sfxBus, 0.9, 3200);
+        this.tone(110, t, 0.8, 'sine', 0.25 * v, this.sfxBus, 0.01, 60);
+        [60, 64, 67, 72, 76].forEach((m, i) => this.tone(midiHz(m), t + i * 0.05, 0.5, 'triangle', 0.1 * v, this.sfxBus));
+        break;
+      case 'drill':
+        // 衝刺：鑽頭猛然加速＋破風聲
+        this.tone(140, t, 0.35, 'sawtooth', 0.12 * v, this.sfxBus, 0.005, 700);
+        this.noiseHit(t, 0.35, 0.22 * v, 'bandpass', 900, this.sfxBus, 0.9, 3500);
+        break;
+      case 'blower':
+        // 施放：一陣往上捲的風
+        this.noiseHit(t, 0.5, 0.2 * v, 'bandpass', 400, this.sfxBus, 0.8, 1800);
+        [55, 62, 67].forEach((m, i) => this.tone(midiHz(m), t + 0.1 + i * 0.08, 0.5, 'triangle', 0.09 * v, this.sfxBus));
+        break;
+      case 'mister':
+        // 晨霧：慢慢湧起的霧聲＋往下飄的風鈴
+        this.noiseHit(t, 1.6, 0.18 * v, 'lowpass', 700, this.sfxBus, 0.7, 2600);
+        this.tone(330, t, 1.2, 'sine', 0.08 * v, this.sfxBus, 0.25, 220);
+        [88, 84, 81, 76].forEach((m, i) => this.tone(midiHz(m), t + 0.15 + i * 0.14, 0.7, 'sine', 0.07 * v, this.sfxBus, 0.02));
+        break;
+      case 'seeder':
+        // 起跑：往上掃的風聲＋輕快的上行琶音
+        this.noiseHit(t, 0.6, 0.22 * v, 'bandpass', 500, this.sfxBus, 1.2, 4500);
+        this.tone(180, t, 0.35, 'triangle', 0.15 * v, this.sfxBus, 0.01, 520);
+        [67, 71, 74, 79, 83, 86].forEach((m, i) => this.tone(midiHz(m), t + 0.08 + i * 0.045, 0.28, 'triangle', 0.1 * v, this.sfxBus));
+        break;
+      case 'spritzer':
+        // 種下向日葵：「咚」一聲埋進土裡，接著明亮地長出來
+        this.tone(120, t, 0.25, 'sine', 0.3 * v, this.sfxBus, 0.003, 60);
+        this.noiseHit(t, 0.15, 0.12 * v, 'lowpass', 800, this.sfxBus);
+        this.tone(260, t + 0.12, 0.45, 'triangle', 0.1 * v, this.sfxBus, 0.02, 780);
+        [72, 76, 79, 84].forEach((m, i) => this.tone(midiHz(m), t + 0.3 + i * 0.07, 0.35, 'triangle', 0.09 * v, this.sfxBus));
+        break;
+      case 'dew':
+        // 甘霖：溫暖的和弦慢慢浮起＋一串往上的鐘聲（全隊都聽得到）
+        [60, 64, 67, 72].forEach((m) => this.tone(midiHz(m), t, 1.4, 'sine', 0.09, this.sfxBus, 0.15));
+        [79, 84, 88, 91, 96].forEach((m, i) => this.tone(midiHz(m), t + 0.2 + i * 0.09, 0.6, 'triangle', 0.07, this.sfxBus, 0.01));
+        this.noiseHit(t, 1.0, 0.08, 'highpass', 4000, this.sfxBus, 0.7, 8000);
+        break;
+      case 'balloon':
+        // 遠方雷聲＋往下掉的音
+        this.noiseHit(t, 1.4, 0.3 * v, 'lowpass', 260, this.sfxBus, 0.8, 80);
+        [79, 76, 72, 67].forEach((m, i) => this.tone(midiHz(m), t + 0.05 + i * 0.09, 0.4, 'triangle', 0.1 * v, this.sfxBus));
+        break;
+      case 'can':
+        // 生命綻放
+        this.noiseHit(t, 0.6, 0.25 * v, 'bandpass', 400, this.sfxBus, 1.5, 5000);
+        [65, 69, 72, 77].forEach((m) => this.tone(midiHz(m), t + 0.05, 0.9, 'triangle', 0.12 * v, this.sfxBus, 0.05));
+        break;
+      default: {
+        const missing: never = weapon; // 每把武器都要有自己的大絕音效
+        void missing;
+      }
+    }
+  }
+
+  /** 單發武器的射擊音效。 */
+  private shot(weapon: WeaponId, t: number, v: number) {
+    switch (weapon) {
+      case 'jet':
+        // 「咻」的高壓水聲
+        this.noiseHit(t, 0.07, 0.12 * v, 'highpass', 3000, this.sfxBus);
+        this.tone(1300, t, 0.06, 'square', 0.04 * v, this.sfxBus, 0.002, 700);
+        break;
+      case 'dew':
+        // 吹出泡泡：輕柔往上滑的「啵」
+        this.tone(380, t, 0.12, 'sine', 0.14 * v, this.sfxBus, 0.01, 760);
+        break;
+      case 'balloon':
+        // 「啵」的投擲聲
+        this.tone(220, t, 0.14, 'sine', 0.22 * v, this.sfxBus, 0.003, 90);
+        this.noiseHit(t, 0.08, 0.06 * v, 'lowpass', 900, this.sfxBus);
+        break;
+      default:
+        break;
     }
   }
 

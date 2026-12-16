@@ -1,5 +1,5 @@
 // 畫面上的 HUD：計時、淨化率、自己的狀態、隊伍、小地圖、提示橫幅。
-import { CONFIG } from '../config';
+import { CONFIG, WEAPONS } from '../config';
 import type { View } from '../net/view';
 import { BLOCKED, PURIFIED } from '../sim/ground';
 import { PALETTE, PLAYER_COLORS } from './art';
@@ -73,7 +73,7 @@ export class Hud {
     }
     if (this.elapsed < 9) {
       ctx.globalAlpha = Math.min(1, (9 - this.elapsed) / 1.5);
-      this.pill('WASD 移動　左鍵 噴灑　Shift 潛入草叢（補水・隱身）　E 生命綻放', W / 2, H - 120, 15);
+      this.pill('WASD 移動　左鍵 攻擊　Shift 潛入草叢（補水・隱身）　E 施放大絕', W / 2, H - 120, 15);
       ctx.globalAlpha = 1;
     }
     if (this.dryTip > 0) {
@@ -133,11 +133,22 @@ export class Hud {
     const self = view.players.find((p) => p.id === view.selfId);
     if (!self) return;
     const ctx = this.r.ctx;
+    const weapon = WEAPONS[self.weapon];
     const x = 20;
     const y = H - 104;
     ctx.fillStyle = 'rgba(30,22,14,0.75)';
     roundRect(ctx, x, y, 300, 84, 16);
     ctx.fill();
+    // 武器名稱與大絕名稱
+    ctx.font = `bold 13px ${FONT}`;
+    const label = `${weapon.name}・大絕「${weapon.ultName}」`;
+    const lw = ctx.measureText(label).width + 20;
+    ctx.fillStyle = 'rgba(30,22,14,0.75)';
+    roundRect(ctx, x, y - 30, lw, 24, 12);
+    ctx.fill();
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#f4ead8';
+    ctx.fillText(label, x + 10, y - 13);
 
     const bar = (label: string, frac: number, yy: number, color: string, extra?: string) => {
       ctx.font = `bold 13px ${FONT}`;
@@ -158,7 +169,7 @@ export class Hud {
     };
     bar('體力', self.hp / CONFIG.maxHp, y + 16, '#ff6b6b');
     const low = self.water < 20;
-    bar('生命水', self.water / CONFIG.waterMax, y + 44, low && Math.sin(this.elapsed * 10) > 0 ? '#ffffff' : '#5cc8ff', self.submerged ? '潛入補水中…' : undefined);
+    bar('生命水', self.water / weapon.waterMax, y + 44, low && Math.sin(this.elapsed * 10) > 0 ? '#ffffff' : '#5cc8ff', self.submerged ? '潛入補水中…' : undefined);
 
     // 大絕
     const ux = x + 256;
@@ -180,7 +191,8 @@ export class Hud {
       ctx.fill();
     }
     this.centerText(ready ? 'E' : `${Math.floor(self.ult * 100)}%`, ux, uy + (ready ? 8 : 5), ready ? 22 : 13, '#ffffff');
-    if (ready) this.centerText('生命綻放！', ux, y - 8, 13, '#c8ff9a');
+    if (ready) this.centerText(`${weapon.ultName}！`, ux, y - 12, 13, '#c8ff9a');
+    else if (self.buff) this.centerText(`${weapon.ultName} ${self.buff.left.toFixed(1)} 秒`, ux, y - 12, 13, '#7fe3ff');
   }
 
   private drawTeam(view: View) {

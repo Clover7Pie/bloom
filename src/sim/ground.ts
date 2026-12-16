@@ -76,6 +76,32 @@ export class Ground {
     return changed;
   }
 
+  /** 把圓心落在扇形內的格子設成 value（扇形以 angle 為中心、左右各 halfAngle），回傳實際改變的格數。 */
+  paintSector(x: number, y: number, radius: number, angle: number, halfAngle: number, value: typeof WITHERED | typeof PURIFIED): number {
+    const s = this.cellSize;
+    const c0 = Math.max(0, Math.floor((x - radius) / s));
+    const c1 = Math.min(this.cols - 1, Math.floor((x + radius) / s));
+    const r0 = Math.max(0, Math.floor((y - radius) / s));
+    const r1 = Math.min(this.rows - 1, Math.floor((y + radius) / s));
+    const r2 = radius * radius;
+    const ax = Math.cos(angle);
+    const ay = Math.sin(angle);
+    const cosHalf = Math.cos(halfAngle);
+    let changed = 0;
+    for (let r = r0; r <= r1; r++) {
+      const dy = (r + 0.5) * s - y;
+      for (let c = c0; c <= c1; c++) {
+        const dx = (c + 0.5) * s - x;
+        const d2 = dx * dx + dy * dy;
+        if (d2 > r2) continue;
+        // 和扇形中心線的夾角 ≤ halfAngle（緊貼圓心的那一格一律算在內）
+        if (d2 > 1e-9 && dx * ax + dy * ay < Math.sqrt(d2) * cosHalf) continue;
+        if (this.setIndex(r * this.cols + c, value)) changed++;
+      }
+    }
+    return changed;
+  }
+
   /** 第 i 格的上下左右有沒有枯土。 */
   hasWitheredNeighbor(i: number): boolean {
     const c = i % this.cols;

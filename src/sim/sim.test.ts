@@ -3,10 +3,10 @@ import { CONFIG } from '../config';
 import { addEnemy, createGame, starsFor, step } from './sim';
 import { PURIFIED, WITHERED } from './ground';
 import { makeMap, MAIN_MAP } from './map';
-import { IDLE_INPUT, type GameState, type PlayerInput } from './types';
+import { IDLE_INPUT, type GameState, type PlayerInput, type PlayerSlot } from './types';
 
 const DT_TICKS = (sec: number) => Math.round(sec * CONFIG.tickRate);
-const one = [{ id: 'a', name: '阿花', color: 0 }];
+const one: PlayerSlot[] = [{ id: 'a', name: '阿花', color: 0, weapon: 'can' }];
 
 function input(p: Partial<PlayerInput>): PlayerInput {
   return { ...IDLE_INPUT, ...p };
@@ -175,7 +175,7 @@ describe('枯萎之巢', () => {
   });
 
   it('人數越多，巢穴血量越高、怪物上限越多', () => {
-    const four = [0, 1, 2, 3].map((i) => ({ id: `p${i}`, name: `P${i}`, color: i }));
+    const four: PlayerSlot[] = [0, 1, 2, 3].map((i) => ({ id: `p${i}`, name: `P${i}`, color: i, weapon: 'can' }));
     const solo = nestGame(one);
     const squad = nestGame(four);
     expect(squad.nests[0].maxHp).toBeGreaterThan(solo.nests[0].maxHp);

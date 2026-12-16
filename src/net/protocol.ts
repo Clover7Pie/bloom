@@ -1,7 +1,7 @@
 // 房主與客戶端之間的訊息格式。PeerJS 用 JSON 序列化傳送。
-import { CONFIG } from '../config';
+import { CONFIG, type WeaponId } from '../config';
 import { PURIFIED, type Ground } from '../sim/ground';
-import type { EnemyKind, GameEvent, MatchResult, PlayerInput, PlayerSlot } from '../sim/types';
+import type { BuffKind, EnemyKind, GameEvent, MatchResult, PlayerInput, PlayerSlot, SummonKind, ZoneKind } from '../sim/types';
 
 // ── 地面變化 ──
 
@@ -84,12 +84,17 @@ export interface PlayerSnap {
   x: number;
   y: number;
   aim: number;
+  ba: number; // 水柱實際角度
   hp: number;
   water: number;
   ult: number;
   sub: boolean;
   spr: boolean;
   down: boolean;
+  bf: BuffKind | null; // 自身強化
+  bl: number; // 自身強化剩餘秒數
+  iv: number; // 無敵剩餘秒數
+  ds: [number, number, number] | null; // 衝刺：方向 x、方向 y、剩餘距離（客戶端重播要用，不取整）
   rt: number; // 復活倒數
   seq: number; // 房主已處理到的輸入序號
 }
@@ -100,18 +105,54 @@ export interface EnemySnap {
   x: number;
   y: number;
   hp: number;
+  sl: number; // 減速幅度 0..1，0 = 沒有減速
+  ro: 0 | 1; // 定身中
+  vu: 0 | 1; // 易傷中
 }
 
 export interface NestSnap {
   id: number;
   hp: number;
   alive: boolean;
+  ns: number; // 禁止生怪剩餘秒數
+  st: number; // 停擺剩餘秒數
 }
 
 export interface SporeSnap {
   id: number;
   x: number;
   y: number;
+}
+
+/** 水球：p = 飛行進度 0..1，f = 1 代表從空中落下（豪雨）。 */
+export interface BalloonSnap {
+  id: number;
+  x: number;
+  y: number;
+  p: number;
+  f: 0 | 1;
+}
+
+export interface ZoneSnap {
+  id: number;
+  k: ZoneKind;
+  x: number;
+  y: number;
+  r: number;
+  l: number; // 剩餘秒數
+}
+
+/** 召喚物：a = 噴水方向，f = 這一格有沒有在噴，o = 擁有者。 */
+export interface SummonSnap {
+  id: number;
+  k: SummonKind;
+  x: number;
+  y: number;
+  hp: number;
+  l: number; // 剩餘秒數
+  a: number;
+  f: 0 | 1;
+  o: string;
 }
 
 export interface Snapshot {
@@ -121,13 +162,17 @@ export interface Snapshot {
   enemies: EnemySnap[];
   nests: NestSnap[];
   spores: SporeSnap[];
+  balloons: BalloonSnap[];
+  bubbles: SporeSnap[]; // 露珠水泡（只要位置）
+  zones: ZoneSnap[];
+  summons: SummonSnap[];
   g: CellDiff;
   ev: GameEvent[];
 }
 
 export type RejectReason = 'full' | 'in-game';
 
-export type ClientMsg = { t: 'hello'; name: string } | { t: 'input'; i: PlayerInput };
+export type ClientMsg = { t: 'hello'; name: string; w?: WeaponId } | { t: 'input'; i: PlayerInput } | { t: 'pick'; w: WeaponId };
 
 export type HostMsg =
   | { t: 'welcome'; you: string }
@@ -141,6 +186,7 @@ export const round1 = (v: number) => Math.round(v * 10) / 10;
 
 const finite = (v: unknown, fallback = 0) => (typeof v === 'number' && Number.isFinite(v) ? v : fallback);
 const clamp1 = (v: number) => Math.max(-1, Math.min(1, v));
+const AIM_DIST_MAX = 4000;
 
 /** 把客戶端送來（不可信）的輸入整理成合法的 PlayerInput；格式不對回傳 null。 */
 export function sanitizeInput(raw: unknown): PlayerInput | null {
@@ -151,6 +197,7 @@ export function sanitizeInput(raw: unknown): PlayerInput | null {
     mx: clamp1(finite(r.mx)),
     my: clamp1(finite(r.my)),
     aim: finite(r.aim),
+    aimDist: Math.max(0, Math.min(AIM_DIST_MAX, finite(r.aimDist))),
     fire: r.fire === true,
     sub: r.sub === true,
     ult: r.ult === true,

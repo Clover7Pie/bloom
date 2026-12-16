@@ -1,9 +1,10 @@
 // 客戶端會話：送輸入給房主、接收快照；自己的角色用預測，其他角色用內插。
-import { CONFIG } from '../config';
+import { CONFIG, type WeaponId } from '../config';
 import type { Ground } from '../sim/ground';
-import { movePlayer, type Circle, type Mover } from '../sim/movement';
+import { advanceBuff, movePlayer, speedMulOf, stepDash, type Circle, type Mover } from '../sim/movement';
 import { createGame } from '../sim/sim';
-import type { GameEvent, GameState, MatchResult, PlayerInput, PlayerSlot } from '../sim/types';
+import { minWaterToFire, nextBeamAim, summonMaxHp } from '../sim/weapons';
+import type { Buff, Dash, GameEvent, GameState, MatchResult, PlayerInput, PlayerSlot } from '../sim/types';
 import { applyCellDiff, type HostMsg, type Snapshot } from './protocol';
 import type { Link } from './transport';
 import type { CloseReason, GameSession, SessionPhase, View, ViewPlayer } from './view';
@@ -34,7 +35,12 @@ export class ClientSession implements GameSession {
   private seq = 0;
   private pending: PlayerInput[] = [];
   private pred: Mover = { x: 0, y: 0, submerged: false, downed: false };
+  /** 自己的自身強化：只從快照得知（不預測強化的開始），重播與預測時照房主的規則倒數。 */
+  private predBuff: Pick<Buff, 'kind' | 'left'> | null = null;
+  /** 自己的衝刺：同樣只從快照得知，重播時用共用的衝刺推進。 */
+  private predDash: Dash | null = null;
   private lastInput: PlayerInput | null = null;
+  private beamAim = 0; // 自己的水柱角度：本地照房主同樣的規則算，不必等快照
   private smoothX = 0;
   private smoothY = 0;
   private lastViewAt: number | null = null;
@@ -45,10 +51,46 @@ export class ClientSession implements GameSession {
     private link: Link,
     name: string,
     private clock: () => number = () => performance.now(),
+    weapon?: WeaponId,
   ) {
     link.onMessage((m) => this.receive(m as HostMsg));
     link.onClose(() => this.closed(this.closedReason ?? 'host-left'));
-    link.send({ t: 'hello', name });
+    link.send({ t: 'hello', name, w: weapon });
+  }
+
+  /** 在大廳選武器；房主確認後會隨大廳名單廣播回來。 */
+  pickWeapon(w: WeaponId) {
+    if (this.phase === 'closed') return;
+    this.link.send({ t: 'pick', w });
+  }
+
+  private selfWeapon(): WeaponId {
+    return this.mirror?.players.find((p) => p.id === this.selfId)?.weapon ?? 'can';
+  }
+
+  /** 照房主的規則推進自己的水柱角度一格。water = 目前已知的生命水。 */
+  private stepBeam(input: PlayerInput, water: number) {
+    const weapon = this.selfWeapon();
+    const spraying = input.fire && !this.pred.submerged && !this.pred.downed && water >= minWaterToFire(weapon);
+    this.beamAim = nextBeamAim(weapon, this.beamAim, input.aim, spraying);
+  }
+
+  /** 最新快照裡自己的生命水。 */
+  private knownWater(): number {
+    return this.buffer.at(-1)?.snap.players.find((p) => p.id === this.selfId)?.water ?? Infinity;
+  }
+
+  /** 照房主的順序預測自己移動一格：先倒數強化，再用武器 × 強化的移速倍率移動。 */
+  private predictMove(input: PlayerInput, solids: Circle[]) {
+    const mirror = this.mirror!;
+    if (!this.pred.downed) this.predBuff = advanceBuff(this.predBuff, 1 / CONFIG.tickRate);
+    if (this.predDash && !this.pred.downed) {
+      stepDash(this.pred, this.predDash, mirror.map, solids, 1 / CONFIG.tickRate);
+      if (this.predDash.left <= 0) this.predDash = null;
+      return;
+    }
+    const mul = speedMulOf({ weapon: this.selfWeapon(), buff: this.predBuff });
+    movePlayer(this.pred, input, mirror.ground, mirror.map, solids, 1 / CONFIG.tickRate, mul);
   }
 
   get ground(): Ground | null {
@@ -102,6 +144,8 @@ export class ClientSession implements GameSession {
     this.result = null;
     const self = this.mirror.players.find((p) => p.id === this.selfId);
     this.pred = { x: self?.x ?? 0, y: self?.y ?? 0, submerged: false, downed: false };
+    this.predBuff = null;
+    this.predDash = null;
     this.smoothX = this.smoothY = 0;
     this.phase = 'playing';
     this.onChange?.();
@@ -119,6 +163,8 @@ export class ClientSession implements GameSession {
       if (local) {
         local.hp = n.hp;
         local.alive = n.alive;
+        local.noSpawnLeft = n.ns ?? 0;
+        local.stallLeft = n.st ?? 0;
       }
     }
 
@@ -143,8 +189,15 @@ export class ClientSession implements GameSession {
     const beforeY = this.pred.y;
     this.pending = this.pending.filter((i) => i.seq > me.seq);
     this.pred = { x: me.x, y: me.y, submerged: me.sub, downed: me.down };
+    // 剩餘時間對齊到整格，倒數時才會和房主在同一格結束
+    this.predBuff = me.bf && !me.down ? { kind: me.bf, left: Math.round(me.bl * CONFIG.tickRate) / CONFIG.tickRate } : null;
+    this.predDash = me.ds && !me.down ? { dx: me.ds[0], dy: me.ds[1], left: me.ds[2] } : null;
+    this.beamAim = me.ba;
     const solids = this.solids();
-    for (const input of this.pending) movePlayer(this.pred, input, this.mirror.ground, this.mirror.map, solids, 1 / CONFIG.tickRate);
+    for (const input of this.pending) {
+      this.predictMove(input, solids);
+      this.stepBeam(input, me.water);
+    }
     // 把修正量記成視覺偏移，之後慢慢歸零，避免角色瞬移
     this.smoothX += beforeX - this.pred.x;
     this.smoothY += beforeY - this.pred.y;
@@ -157,7 +210,8 @@ export class ClientSession implements GameSession {
     this.lastInput = i;
     this.link.send({ t: 'input', i });
     this.pending.push(i);
-    movePlayer(this.pred, i, this.mirror.ground, this.mirror.map, this.solids(), 1 / CONFIG.tickRate);
+    this.stepBeam(i, this.knownWater());
+    this.predictMove(i, this.solids());
   }
 
   view(nowMs: number): View | null {
@@ -176,25 +230,30 @@ export class ClientSession implements GameSession {
     const slotOf = (id: string) => mirror.players.find((p) => p.id === id) ?? this.lobby.find((p) => p.id === id);
     let players: ViewPlayer[];
     if (!latest) {
-      players = mirror.players.map((p) => ({ ...p }));
+      players = mirror.players.map((p) => ({ ...p, invulnerable: false, dashing: false }));
     } else {
       const lerp = this.interpolator(nowMs);
       players = latest.players.map((sp) => {
-        const slot = slotOf(sp.id) ?? { id: sp.id, name: '?', color: 0 };
+        const slot = slotOf(sp.id) ?? { id: sp.id, name: '?', color: 0, weapon: 'can' as const };
         const pos = lerp('p', sp.id, sp.x, sp.y);
         return {
           id: sp.id,
           name: slot.name,
           color: slot.color,
+          weapon: slot.weapon,
           x: pos.x,
           y: pos.y,
           aim: sp.aim,
+          beamAim: sp.ba,
           hp: sp.hp,
           water: sp.water,
           ult: sp.ult,
           submerged: sp.sub,
           spraying: sp.spr,
           downed: sp.down,
+          buff: sp.bf ? { kind: sp.bf, left: sp.bl } : null,
+          invulnerable: (sp.iv ?? 0) > 0 || !!sp.ds, // 衝刺途中也無敵
+          dashing: !!sp.ds,
           respawnTimer: sp.rt,
         };
       });
@@ -207,7 +266,8 @@ export class ClientSession implements GameSession {
       me.submerged = this.pred.submerged;
       if (this.lastInput) {
         me.aim = this.lastInput.aim;
-        me.spraying = this.lastInput.fire && !me.submerged && !me.downed && me.water >= CONFIG.waterPerDroplet;
+        me.spraying = this.lastInput.fire && !me.submerged && !me.downed && me.water >= minWaterToFire(me.weapon);
+        me.beamAim = this.beamAim;
       }
     }
 
@@ -217,9 +277,13 @@ export class ClientSession implements GameSession {
       ground: mirror.ground,
       selfId: this.selfId,
       players,
-      enemies: (latest?.enemies ?? []).map((e) => ({ id: e.id, kind: e.k, hp: e.hp, ...lerp('e', e.id, e.x, e.y) })),
-      nests: mirror.nests.map((n) => ({ id: n.id, x: n.x, y: n.y, hp: n.hp, maxHp: n.maxHp, alive: n.alive })),
+      enemies: (latest?.enemies ?? []).map((e) => ({ id: e.id, kind: e.k, hp: e.hp, slow: e.sl ?? 0, rooted: e.ro === 1, vulnerable: e.vu === 1, ...lerp('e', e.id, e.x, e.y) })),
+      nests: mirror.nests.map((n) => ({ id: n.id, x: n.x, y: n.y, hp: n.hp, maxHp: n.maxHp, alive: n.alive, noSpawn: n.alive && n.noSpawnLeft > 0, stalled: n.alive && n.stallLeft > 0 })),
       spores: (latest?.spores ?? []).map((s) => ({ id: s.id, ...lerp('s', s.id, s.x, s.y) })),
+      balloons: (latest?.balloons ?? []).map((b) => ({ id: b.id, progress: b.p, falling: b.f === 1, ...lerp('b', b.id, b.x, b.y) })),
+      zones: (latest?.zones ?? []).map((z) => ({ id: z.id, kind: z.k, x: z.x, y: z.y, r: z.r, left: z.l })),
+      bubbles: (latest?.bubbles ?? []).map((b) => ({ id: b.id, ...lerp('u', b.id, b.x, b.y) })),
+      summons: (latest?.summons ?? []).map((s) => ({ id: s.id, kind: s.k, x: s.x, y: s.y, hp: s.hp, maxHp: summonMaxHp(s.k), left: s.l, aim: s.a, firing: s.f === 1, owner: s.o })),
       timeLeft: latest?.timeLeft ?? mirror.timeLeft,
     };
   }
@@ -242,7 +306,15 @@ export class ClientSession implements GameSession {
     const span = b.tick - a.tick;
     const t = span > 0 ? Math.max(0, Math.min(1, (renderTick - a.tick) / span)) : 0;
     const find = (s: Snapshot, kind: string, id: string | number) =>
-      kind === 'p' ? s.players.find((p) => p.id === id) : kind === 'e' ? s.enemies.find((e) => e.id === id) : s.spores.find((x) => x.id === id);
+      kind === 'p'
+        ? s.players.find((p) => p.id === id)
+        : kind === 'e'
+          ? s.enemies.find((e) => e.id === id)
+          : kind === 'b'
+            ? s.balloons.find((b) => b.id === id)
+            : kind === 'u'
+              ? (s.bubbles ?? []).find((b) => b.id === id)
+              : s.spores.find((x) => x.id === id);
     return (kind: string, id: string | number, x: number, y: number) => {
       const pa = find(a, kind, id);
       const pb = find(b, kind, id);

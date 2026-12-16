@@ -1,5 +1,6 @@
 // DOM 介面：標題、連線中、大廳、結算。玩家名稱一律用 textContent，避免 HTML 注入。
 import { PLAYER_COLORS } from '../client/art';
+import { WEAPON_IDS, WEAPONS, type WeaponId } from '../config';
 import type { MatchResult, PlayerSlot } from '../sim/types';
 
 type Child = Node | string | null | undefined | false;
@@ -35,7 +36,7 @@ export function howToPlay(): HTMLElement {
     h('b', {}, '左鍵'), ' 噴灑生命水（淨化地面＋打怪）',
     h('br'),
     kbd('Shift'), ' 在草地上潛入：跑得快、怪物看不見、快速補水　',
-    kbd('E'), ' 集滿後施放「生命綻放」',
+    kbd('E'), ' 集滿後施放武器的大絕',
     h('br'),
     h('b', {}, '小心：'),
     '枯萎之巢會讓草地回長成枯土，還會生出怪物。拆掉它，那一區就安全了！',
@@ -128,6 +129,7 @@ export class Screens {
     onLeave: () => void;
     onCopyCode: () => void;
     onCopyLink: () => void;
+    onPick: (w: WeaponId) => void;
   }) {
     const list = h('ul', { class: 'players' });
     for (let i = 0; i < 4; i++) {
@@ -146,6 +148,31 @@ export class Screens {
           h('span', {}, p.name),
           p.id === opts.selfId ? h('span', { class: 'you' }, '（你）') : null,
           p.id === opts.hostId ? h('span', { class: 'badge' }, '房主') : null,
+          h('span', { class: 'pick' }, WEAPONS[p.weapon].name),
+        ),
+      );
+    }
+
+    // 武器卡片：自己選的那張高亮，卡片上用色點標出哪些隊友選了它
+    const mine = opts.players.find((p) => p.id === opts.selfId)?.weapon;
+    const grid = h('div', { class: 'weapons' });
+    for (const id of WEAPON_IDS) {
+      const w = WEAPONS[id];
+      const who = h('span', { class: 'who' });
+      for (const p of opts.players) {
+        if (p.weapon !== id) continue;
+        const d = h('span', { class: 'mini-dot', title: p.name });
+        d.style.background = PLAYER_COLORS[p.color % 4];
+        who.append(d);
+      }
+      grid.append(
+        h(
+          'button',
+          { type: 'button', class: `weapon-card${id === mine ? ' on' : ''}`, onclick: () => opts.onPick(id) },
+          h('span', { class: 'head' }, h('span', { class: 'role' }, w.role), who),
+          h('span', { class: 'wname' }, w.name),
+          h('span', { class: 'desc' }, w.fireDesc),
+          h('span', { class: 'ult' }, h('b', {}, `大絕・${w.ultName}`), w.ultDesc),
         ),
       );
     }
@@ -165,7 +192,7 @@ export class Screens {
     this.mount(
       h(
         'div',
-        { class: 'card wide' },
+        { class: 'card wide lobby' },
         h('h2', {}, '大廳'),
         h(
           'div',
@@ -179,6 +206,8 @@ export class Screens {
           ),
         ),
         list,
+        h('div', { class: 'section-title' }, '選擇你的武器'),
+        grid,
         actions,
         howToPlay(),
       ),
@@ -206,11 +235,23 @@ export class Screens {
     const topPurify = best((s) => s.purified);
     const topKills = best((s) => s.kills);
     const topNest = best((s) => s.nestDamage);
+    // 「治療」只在有人治療過時才出現，數值是 0 的格子留白
+    const showHeal = r.players.some((p) => (p.stats.healed ?? 0) > 0);
 
     const table = h(
       'table',
       { class: 'stats' },
-      h('tr', {}, h('th', {}, '園丁'), h('th', {}, '淨化面積'), h('th', {}, '擊倒怪物'), h('th', {}, '巢穴傷害'), h('th', {}, '倒地')),
+      h(
+        'tr',
+        {},
+        h('th', {}, '園丁'),
+        h('th', {}, '武器'),
+        h('th', {}, '淨化面積'),
+        h('th', {}, '擊倒怪物'),
+        h('th', {}, '巢穴傷害'),
+        showHeal ? h('th', {}, '治療') : null,
+        h('th', {}, '倒地'),
+      ),
     );
     for (const p of r.players) {
       const dot = h('span', { class: 'dot' });
@@ -224,9 +265,11 @@ export class Screens {
           'tr',
           {},
           h('td', {}, h('span', { class: 'name' }, dot, p.name, p.id === opts.selfId ? '（你）' : '', ...awards.map((a) => h('span', { class: 'award' }, a)))),
+          h('td', {}, WEAPONS[p.weapon]?.name ?? ''),
           h('td', {}, `${p.stats.purified} 格`),
           h('td', {}, String(p.stats.kills)),
           h('td', {}, String(Math.round(p.stats.nestDamage))),
+          showHeal ? h('td', {}, (p.stats.healed ?? 0) > 0 ? String(Math.round(p.stats.healed)) : '') : null,
           h('td', {}, String(p.stats.downs)),
         ),
       );
