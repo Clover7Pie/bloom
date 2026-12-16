@@ -1,7 +1,7 @@
 // 房主與客戶端之間的訊息格式。PeerJS 用 JSON 序列化傳送。
 import { CONFIG, type WeaponId } from '../config';
 import { PURIFIED, type Ground } from '../sim/ground';
-import type { BuffKind, EnemyKind, GameEvent, MatchResult, PlayerInput, PlayerSlot, ZoneKind } from '../sim/types';
+import type { BuffKind, EnemyKind, GameEvent, MatchResult, PlayerInput, PlayerSlot, SummonKind, ZoneKind } from '../sim/types';
 
 // ── 地面變化 ──
 
@@ -142,6 +142,19 @@ export interface ZoneSnap {
   l: number; // 剩餘秒數
 }
 
+/** 召喚物：a = 噴水方向，f = 這一格有沒有在噴，o = 擁有者。 */
+export interface SummonSnap {
+  id: number;
+  k: SummonKind;
+  x: number;
+  y: number;
+  hp: number;
+  l: number; // 剩餘秒數
+  a: number;
+  f: 0 | 1;
+  o: string;
+}
+
 export interface Snapshot {
   tick: number;
   timeLeft: number;
@@ -152,6 +165,7 @@ export interface Snapshot {
   balloons: BalloonSnap[];
   bubbles: SporeSnap[]; // 露珠水泡（只要位置）
   zones: ZoneSnap[];
+  summons: SummonSnap[];
   g: CellDiff;
   ev: GameEvent[];
 }

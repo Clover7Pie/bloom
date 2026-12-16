@@ -3,7 +3,7 @@
 import { CONFIG, WEAPONS } from '../config';
 import { PURIFIED } from './ground';
 import type { Circle } from './movement';
-import type { Enemy, GameState, Nest, Player } from './types';
+import type { Enemy, GameState, Nest, Player, Summon } from './types';
 
 export function playerById(state: GameState, id: string): Player | undefined {
   return state.players.find((p) => p.id === id);
@@ -109,6 +109,15 @@ export function damageEnemy(state: GameState, e: Enemy, amount: number, byId: st
   const by = playerById(state, byId);
   if (by) by.stats.kills++;
   state.events.push({ type: 'enemyKilled', x: e.x, y: e.y, kind: e.kind });
+}
+
+/** 召喚物受傷；血量歸零就提早消失並送出事件。 */
+export function hurtSummon(state: GameState, s: Summon, amount: number) {
+  if (s.hp <= 0) return;
+  s.hp -= amount;
+  if (s.hp > 0) return;
+  state.summons = state.summons.filter((x) => x !== s);
+  state.events.push({ type: 'summonGone', kind: s.kind, x: s.x, y: s.y, killed: true });
 }
 
 /** 把怪物往 (dx, dy) 方向推，力道 = 推開速度。 */

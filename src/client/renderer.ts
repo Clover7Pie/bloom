@@ -1,6 +1,6 @@
 // 世界繪製：地面、障礙物、巢穴、怪物、玩家、粒子與特效。
 import { CONFIG, WEAPONS, type WeaponId } from '../config';
-import type { View, ViewBalloon, ViewPlayer, ViewZone } from '../net/view';
+import type { View, ViewBalloon, ViewPlayer, ViewSummon, ViewZone } from '../net/view';
 import { aimPoint, beamEnd } from '../sim/weapons';
 import { PURIFIED, type Ground } from '../sim/ground';
 import type { GameEvent } from '../sim/types';
@@ -266,6 +266,18 @@ export class Renderer {
           }
           this.shake = Math.max(this.shake, 7);
           break;
+        case 'summonGone':
+          if (e.killed) {
+            // 向日葵被打死：花瓣散落一地＋枯萎的煙
+            this.burst(e.x, e.y, 26, 'petal', 200, '#ffd23f');
+            this.burst(e.x, e.y, 12, 'puff', 110, PALETTE.blight);
+            this.rings.push({ x: e.x, y: e.y, r0: 10, r1: 50, life: 0.45, max: 0.45, color: '#ffd23f', width: 6 });
+            this.shake = Math.max(this.shake, 5);
+          } else {
+            // 時間到：花瓣輕輕飄散
+            this.burst(e.x, e.y, 14, 'petal', 90, '#ffe27a');
+          }
+          break;
         case 'healed':
           // 露珠補給：隊友身上冒出綠色的小十字和水光
           this.rings.push({ x: e.x, y: e.y, r0: 6, r1: 34, life: 0.4, max: 0.4, color: '#a8ffb8', width: 5 });
@@ -345,6 +357,10 @@ export class Renderer {
         this.rings.push({ x, y, r0: 10, r1: WEAPONS.seeder.ult.radius, life: 0.5, max: 0.5, color: '#ffe27a', width: 10 });
         this.burst(x, y, 36, 'petal', 240);
         this.shake = Math.max(this.shake, 6);
+        break;
+      case 'spritzer':
+        // 向日葵哨兵：施放者身上冒出一點花瓣（向日葵本身由召喚物畫）
+        this.burst(x, y, 10, 'petal', 140, '#ffd23f');
         break;
       case 'dew':
         // 甘霖：施放者身上往外擴散一圈柔光（每個人身上的光圈由 blessed 事件畫）
@@ -460,6 +476,10 @@ export class Renderer {
       if (n.noSpawn) this.drawVines(n.x, n.y, CONFIG.nestRadius + 4, n.id);
       if (n.stalled) this.drawStalled(n.x, n.y, n.id);
     }
+    for (const sm of view.summons) {
+      const owner = view.players.find((q) => q.id === sm.owner);
+      this.drawSunflower(sm, owner ? PLAYER_COLORS[owner.color % 4] : '#d9d2c5');
+    }
     for (const sp of view.spores) this.drawSpore(sp.x, sp.y);
     for (const e of view.enemies) {
       if (e.kind === 'bug') this.drawBug(e.id, e.x, e.y, e.hp / CONFIG.bugHp);
@@ -472,6 +492,7 @@ export class Renderer {
     this.drawBands(dt);
     for (const p of view.players) this.drawBeam(p, view);
     this.emitSpray(view.players, dt);
+    this.emitSummonSpray(view, dt);
     this.updateParticles(dt, 'drop');
     const ordered = [...view.players].sort((a, b) => a.y - b.y);
     for (const p of ordered) this.drawPlayer(p, p.id === view.selfId);
@@ -1058,6 +1079,27 @@ export class Renderer {
         ctx.stroke();
         break;
       }
+      case 'spritzer': {
+        // 連發噴瓶：粉紅色的扳機噴瓶，瓶身＋往前的噴頭
+        ctx.fillStyle = '#ff8fb8';
+        roundRect(ctx, -6, -6, 12, 12, 3);
+        ctx.fill();
+        ctx.strokeStyle = '#c0507c';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+        ctx.fillStyle = '#f4f4f4';
+        roundRect(ctx, 4, -4, 10, 6, 2);
+        ctx.fill();
+        ctx.fillStyle = '#8b939a';
+        ctx.fillRect(13, -2.5, 5, 3);
+        ctx.strokeStyle = '#f4f4f4';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(8, 2);
+        ctx.lineTo(6, 7); // 扳機
+        ctx.stroke();
+        break;
+      }
       case 'dew': {
         // 露珠瓶：圓圓的玻璃瓶身裝著淡綠的水，瓶口一個軟木塞
         ctx.fillStyle = 'rgba(200,240,255,0.85)';
@@ -1200,6 +1242,90 @@ export class Renderer {
   }
 
   /** 拋物線水球：地上是影子，球本身畫在飛行高度上。 */
+  /** 向日葵哨兵：腳下一圈淨化範圍、綠色莖葉、朝噴水方向轉的花盤，頭上有血條和剩餘時間。 */
+  private drawSunflower(sm: ViewSummon, ownerColor: string) {
+    const ctx = this.ctx;
+    const u = WEAPONS.spritzer.ult;
+    const { x, y } = sm;
+    // 淨化範圍：淡淡的光圈，隨淨化節奏呼吸
+    const pulse = 0.5 + 0.5 * Math.sin(this.time * Math.PI * 2 / u.auraInterval);
+    ctx.globalAlpha = 0.12 + pulse * 0.08;
+    ctx.fillStyle = '#fff1a8';
+    ctx.beginPath();
+    ctx.arc(x, y, u.auraRadius, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 0.35;
+    ctx.strokeStyle = ownerColor;
+    ctx.lineWidth = 2;
+    ctx.setLineDash([6, 6]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.globalAlpha = 1;
+    // 影子、莖、葉子
+    ctx.fillStyle = 'rgba(0,0,0,0.2)';
+    ctx.beginPath();
+    ctx.ellipse(x, y + 12, 14, 5, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#3f8f3a';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(x, y + 12);
+    ctx.lineTo(x, y - 4);
+    ctx.stroke();
+    ctx.fillStyle = '#4fae46';
+    for (const s of [-1, 1]) {
+      ctx.beginPath();
+      ctx.ellipse(x + s * 8, y + 5, 7, 3.5, s * -0.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    // 花盤：朝噴水方向微微轉過去，噴水時花瓣抖動
+    const hx = x + Math.cos(sm.aim) * 3;
+    const hy = y - 10 + Math.sin(sm.aim) * 2;
+    const shake = sm.firing ? Math.sin(this.time * 40) * 0.08 : 0;
+    ctx.fillStyle = '#ffd23f';
+    for (let k = 0; k < 12; k++) {
+      const a = (k / 12) * Math.PI * 2 + shake + this.time * 0.3;
+      ctx.beginPath();
+      ctx.ellipse(hx + Math.cos(a) * 11, hy + Math.sin(a) * 11, 6, 3, a, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.fillStyle = '#7a4a1e';
+    ctx.beginPath();
+    ctx.arc(hx, hy, 8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#5a3412';
+    for (let k = 0; k < 5; k++) {
+      const a = (k / 5) * Math.PI * 2;
+      ctx.beginPath();
+      ctx.arc(hx + Math.cos(a) * 4, hy + Math.sin(a) * 4, 1.3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    // 血條＋剩餘時間（快消失時閃爍）
+    this.hpBar(x, y - 30, 34, sm.hp / sm.maxHp, '#ffd23f');
+    if (sm.left < 3 && Math.sin(this.time * 12) > 0) {
+      ctx.globalAlpha = 0.6;
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(hx, hy, 18, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  /** 向日葵朝目標噴水的水滴粒子。 */
+  private emitSummonSpray(view: View, dt: number) {
+    const u = WEAPONS.spritzer.ult;
+    const live = new Set<string>();
+    for (const sm of view.summons) {
+      const key = `summon${sm.id}`;
+      if (!sm.firing) continue;
+      live.add(key);
+      this.emitDrops(key, sm.x, sm.y - 10, sm.aim, dt, { rate: 14, spread: u.spread, range: u.range, minReach: 0.7, speed: WEAPONS.spritzer.fire.speed, size: 1.8, offset: u.radius, fromCenter: true });
+    }
+    for (const key of [...this.sprayAcc.keys()]) if (key.startsWith('summon') && !live.has(key)) this.sprayAcc.delete(key);
+  }
+
   /** 露珠水泡：半透明的大泡泡，輕輕晃動。 */
   private drawBubble(x: number, y: number, id: number) {
     const ctx = this.ctx;
@@ -1473,26 +1599,52 @@ export class Renderer {
         this.sprayAcc.delete(p.id);
         continue;
       }
-      let acc = (this.sprayAcc.get(p.id) ?? 0) + dt * 30;
-      while (acc >= 1) {
-        acc -= 1;
-        const a = p.aim + (Math.random() - 0.5) * CONFIG.dropletSpread * 2;
-        const reach = CONFIG.sprayRange * (CONFIG.dropletMinReach + Math.random() * (1 - CONFIG.dropletMinReach));
-        const life = reach / CONFIG.dropletSpeed;
-        this.particles.push({
-          x: p.x + Math.cos(a) * (CONFIG.playerRadius + 12),
-          y: p.y + Math.sin(a) * (CONFIG.playerRadius + 12),
-          vx: Math.cos(a) * CONFIG.dropletSpeed,
-          vy: Math.sin(a) * CONFIG.dropletSpeed,
-          life,
-          max: life,
-          size: 2.5 + Math.random() * 2,
-          color: Math.random() < 0.7 ? PALETTE.water : '#ffffff',
-          kind: 'drop',
+      if (p.weapon === 'spritzer') {
+        // 連發噴瓶：又密又細的水滴，散得很開、射程比較短
+        const f = WEAPONS.spritzer.fire;
+        this.emitDrops(p.id, p.x, p.y, p.aim, dt, { rate: 45, spread: f.spread, range: f.range, minReach: f.minReach, speed: f.speed, size: 1.6, offset: CONFIG.playerRadius + 12, fromCenter: true });
+      } else {
+        this.emitDrops(p.id, p.x, p.y, p.aim, dt, {
+          rate: 30,
+          spread: CONFIG.dropletSpread,
+          range: CONFIG.sprayRange,
+          minReach: CONFIG.dropletMinReach,
+          speed: CONFIG.dropletSpeed,
+          size: 2.5,
+          offset: CONFIG.playerRadius + 12,
         });
       }
-      this.sprayAcc.set(p.id, acc);
     }
+  }
+
+  /** 噴出水滴粒子（只是畫面效果，淨化以模擬為準）。key 用來累積每個噴水來源的發射量。 */
+  private emitDrops(
+    key: string,
+    x: number,
+    y: number,
+    aim: number,
+    dt: number,
+    o: { rate: number; spread: number; range: number; minReach: number; speed: number; size: number; offset: number; fromCenter?: boolean },
+  ) {
+    let acc = (this.sprayAcc.get(key) ?? 0) + dt * o.rate;
+    while (acc >= 1) {
+      acc -= 1;
+      const a = aim + (Math.random() - 0.5) * o.spread * 2;
+      const reach = o.range * (o.minReach + Math.random() * (1 - o.minReach));
+      const life = Math.max(0.02, (o.fromCenter ? reach - o.offset : reach) / o.speed); // fromCenter：射程從中心算起（和模擬一致）
+      this.particles.push({
+        x: x + Math.cos(a) * o.offset,
+        y: y + Math.sin(a) * o.offset,
+        vx: Math.cos(a) * o.speed,
+        vy: Math.sin(a) * o.speed,
+        life,
+        max: life,
+        size: o.size + Math.random() * o.size * 0.8,
+        color: Math.random() < 0.7 ? PALETTE.water : '#ffffff',
+        kind: 'drop',
+      });
+    }
+    this.sprayAcc.set(key, acc);
   }
 
   private updateParticles(dt: number, which: 'drop' | 'other') {

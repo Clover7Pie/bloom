@@ -2,10 +2,10 @@
 // 依玩家的武器分派到各自的行為。
 import { CONFIG, WEAPONS, type WeaponId } from '../config';
 import { BLOCKED, type Ground } from './ground';
-import { applyRoot, applySlow, applyVuln, damageEnemy, damageNest, distToSegment, enemyRadius, purifyBy, purifyLine, purifySector } from './combat';
-import { stepDash } from './movement';
+import { applyRoot, applySlow, applyVuln, damageEnemy, damageNest, distToSegment, enemyRadius, nestSolids, purifyBy, purifyLine, purifySector } from './combat';
+import { resolveCircle, stepDash } from './movement';
 import { randRange } from './rng';
-import type { GameState, Player, PlayerInput, Projectile, Zone } from './types';
+import type { Enemy, GameState, Player, PlayerInput, Projectile, Summon, SummonKind, Zone } from './types';
 
 /** 這一格按住攻擊時的行為（已確定玩家沒倒地、沒潛入）。回傳這一格是否真的在攻擊。 */
 export function fireWeapon(state: GameState, p: Player, input: PlayerInput, dt: number): boolean {
@@ -26,6 +26,8 @@ export function fireWeapon(state: GameState, p: Player, input: PlayerInput, dt: 
       return fireBlower(state, p, input, dt);
     case 'dew':
       return fireDew(state, p, input, dt);
+    case 'spritzer':
+      return fireSpritzer(state, p, input, dt);
     case 'drill':
       if (p.water < minWaterToFire(p.weapon)) return false;
       p.beamAim = input.aim; // 鑽根機的水柱很短，直接跟著瞄準
@@ -60,6 +62,9 @@ export function castUlt(state: GameState, p: Player, input: PlayerInput) {
     case 'dew':
       graceUlt(state, p);
       break;
+    case 'spritzer':
+      sunflowerUlt(state, p, input);
+      break;
     case 'drill':
       p.dash = { dx: Math.cos(input.aim), dy: Math.sin(input.aim), left: DRILL.ult.distance, hits: [] }; // 衝刺途中無敵
       break;
@@ -79,22 +84,27 @@ function fireCan(state: GameState, p: Player, input: PlayerInput, dt: number): b
     p.water -= CONFIG.waterPerDroplet;
     const a = input.aim + randRange(state, -CONFIG.dropletSpread, CONFIG.dropletSpread);
     const reach = CONFIG.sprayRange * randRange(state, CONFIG.dropletMinReach, 1);
-    const life = reach / CONFIG.dropletSpeed;
-    state.projectiles.push({
-      id: state.nextId++,
-      kind: 'drop',
-      x: p.x + Math.cos(a) * CONFIG.playerRadius,
-      y: p.y + Math.sin(a) * CONFIG.playerRadius,
-      vx: Math.cos(a) * CONFIG.dropletSpeed,
-      vy: Math.sin(a) * CONFIG.dropletSpeed,
-      life,
-      maxLife: life,
-      owner: p.id,
-      fromUlt: false,
-      falling: false,
-    });
+    spawnDrop(state, 'drop', p.id, p.x, p.y, CONFIG.playerRadius, a, CONFIG.dropletSpeed, reach, false);
   }
   return true;
+}
+
+/** 射出一顆水滴：從 (x, y) 往 a 方向、離中心 offset 處出發，再飛 travel 距離後落地。 */
+function spawnDrop(state: GameState, kind: 'drop' | 'spritz', owner: string, x: number, y: number, offset: number, a: number, speed: number, travel: number, fromUlt: boolean) {
+  const life = Math.max(0, travel) / speed;
+  state.projectiles.push({
+    id: state.nextId++,
+    kind,
+    x: x + Math.cos(a) * offset,
+    y: y + Math.sin(a) * offset,
+    vx: Math.cos(a) * speed,
+    vy: Math.sin(a) * speed,
+    life,
+    maxLife: life,
+    owner,
+    fromUlt,
+    falling: false,
+  });
 }
 
 /** 生命綻放：以自身為中心的大圓，淨化、傷害、擊退，也打巢穴。 */
@@ -688,6 +698,116 @@ function graceUlt(state: GameState, p: Player) {
   }
 }
 
+// ── 連發噴瓶 ──
+
+const SPRITZER = WEAPONS.spritzer;
+
+/** 高射速、散布大的連射。射程從玩家中心算起。 */
+function fireSpritzer(state: GameState, p: Player, input: PlayerInput, dt: number): boolean {
+  const f = SPRITZER.fire;
+  if (p.water < f.water) return false;
+  p.sprayCooldown -= dt;
+  while (p.sprayCooldown <= 0 && p.water >= f.water) {
+    p.sprayCooldown += f.interval;
+    p.water -= f.water;
+    const a = input.aim + randRange(state, -f.spread, f.spread);
+    const reach = f.range * randRange(state, f.minReach, 1);
+    spawnDrop(state, 'spritz', p.id, p.x, p.y, CONFIG.playerRadius, a, f.speed, reach - CONFIG.playerRadius, false);
+  }
+  return true;
+}
+
+/** 召喚物的血量上限（畫血條用）。 */
+export function summonMaxHp(kind: SummonKind): number {
+  switch (kind) {
+    case 'sunflower':
+      return SPRITZER.ult.hp;
+  }
+}
+
+/**
+ * 從施放者往 target 的直線上，離 target 最近、放得下半徑 r 的空地（不壓到石牆、巢穴、地圖邊界）。
+ * 一路都放不下就放在施放者腳下。
+ */
+function freeSpotToward(state: GameState, from: { x: number; y: number }, target: { x: number; y: number }, r: number) {
+  const solids = nestSolids(state);
+  const dx = target.x - from.x;
+  const dy = target.y - from.y;
+  const d = Math.hypot(dx, dy);
+  for (let t = d; t > 0; t -= 2) {
+    const spot = { x: from.x + (dx / d) * t, y: from.y + (dy / d) * t };
+    if (!resolveCircle({ ...spot }, r, state.map, solids)) return spot;
+  }
+  return { x: from.x, y: from.y };
+}
+
+/** 向日葵哨兵：種在滑鼠位置（超出施放距離時種在最遠處；壓到石牆或巢穴時往施放者這邊退到空地）。 */
+function sunflowerUlt(state: GameState, p: Player, input: PlayerInput) {
+  const c = freeSpotToward(state, p, aimPoint(p, input.aim, input.aimDist, 0, SPRITZER.castRange), SPRITZER.ult.radius);
+  state.summons.push({
+    id: state.nextId++,
+    kind: 'sunflower',
+    x: c.x,
+    y: c.y,
+    hp: SPRITZER.ult.hp,
+    left: SPRITZER.ult.duration,
+    owner: p.id,
+    aim: input.aim,
+    firing: false,
+    fireCd: 0,
+    auraCd: 0,
+  });
+}
+
+/** 範圍內最近的怪物。 */
+function nearestEnemy(state: GameState, x: number, y: number, range: number): Enemy | null {
+  let best: Enemy | null = null;
+  let bestD = range * range;
+  for (const e of state.enemies) {
+    const d = (e.x - x) ** 2 + (e.y - y) ** 2;
+    if (d > bestD) continue;
+    bestD = d;
+    best = e;
+  }
+  return best;
+}
+
+/**
+ * 召喚物每一格：時間到就消失；向日葵朝範圍內最近的怪物噴水，並定期淨化周圍。
+ * 噴水和淨化都算大絕產生的（不集氣），擊殺和淨化記給擁有者；擁有者已離開就不記給任何人。
+ */
+export function updateSummons(state: GameState, dt: number) {
+  const u = SPRITZER.ult;
+  const keep: Summon[] = [];
+  for (const s of state.summons) {
+    s.left -= dt;
+    if (s.left <= 1e-9) {
+      state.events.push({ type: 'summonGone', kind: s.kind, x: s.x, y: s.y, killed: false });
+      continue;
+    }
+    s.auraCd -= dt;
+    if (s.auraCd <= 0) {
+      s.auraCd += u.auraInterval;
+      purifyBy(state, s.owner, s.x, s.y, u.auraRadius, true);
+    }
+    const target = nearestEnemy(state, s.x, s.y, u.range);
+    s.firing = target !== null;
+    if (target) {
+      s.aim = Math.atan2(target.y - s.y, target.x - s.x);
+      s.fireCd -= dt;
+      while (s.fireCd <= 0) {
+        s.fireCd += u.interval;
+        const a = s.aim + randRange(state, -u.spread, u.spread);
+        spawnDrop(state, 'spritz', s.owner, s.x, s.y, u.radius, a, SPRITZER.fire.speed, u.range + 20 - u.radius, true);
+      }
+    } else {
+      s.fireCd = Math.max(0, s.fireCd - dt);
+    }
+    keep.push(s);
+  }
+  state.summons = keep;
+}
+
 // ── 水球投擲器 ──
 
 const BALLOON = WEAPONS.balloon;
@@ -792,7 +912,7 @@ export function updateProjectiles(state: GameState, dt: number) {
           ? updateJet(state, b, dt)
           : b.kind === 'bubble'
             ? updateBubble(state, b, dt)
-            : updateDrop(state, b, dt);
+            : updateDrop(state, b, dt, b.kind === 'spritz' ? SPRITZ_DROP : CAN_DROP);
     if (keep) out.push(b);
   }
   state.projectiles = out;
@@ -811,39 +931,51 @@ function updateBalloon(state: GameState, b: Projectile, dt: number): boolean {
   return false;
 }
 
-/** 噴壺的水滴：沿路淨化，撞牆、打到巢穴或怪物就消失。回傳是否還在飛。 */
-function updateDrop(state: GameState, d: Projectile, dt: number): boolean {
+interface DropParams {
+  damage: number;
+  radius: number; // 命中半徑
+  splatRadius: number; // 落地淨化半徑
+  trailRadius: number; // 飛行路徑上的淨化半徑
+  exact: boolean; // 最後一格剛好停在落點（不多飛一段）
+}
+
+const CAN_DROP: DropParams = { damage: CONFIG.dropletDamage, radius: CONFIG.dropletRadius, splatRadius: CONFIG.dropletSplatRadius, trailRadius: CONFIG.dropletTrailRadius, exact: false };
+const SPRITZ_DROP: DropParams = { damage: SPRITZER.fire.damage, radius: SPRITZER.fire.radius, splatRadius: SPRITZER.fire.splatRadius, trailRadius: SPRITZER.fire.trailRadius, exact: true };
+
+/** 噴壺和連發噴瓶的水滴：沿路淨化，撞牆、打到巢穴或怪物就消失。回傳是否還在飛。 */
+function updateDrop(state: GameState, d: Projectile, dt: number, k: DropParams): boolean {
   const px = d.x;
   const py = d.y;
-  d.x += d.vx * dt;
-  d.y += d.vy * dt;
+  const move = k.exact ? Math.min(dt, Math.max(0, d.life)) : dt;
+  d.x += d.vx * move;
+  d.y += d.vy * move;
   d.life -= dt;
 
   if (state.ground.at(d.x, d.y) === BLOCKED) {
-    purifyBy(state, d.owner, px, py, CONFIG.dropletSplatRadius * 0.6, d.fromUlt);
+    purifyBy(state, d.owner, px, py, k.splatRadius * 0.6, d.fromUlt);
     return false;
   }
   for (const n of state.nests) {
-    const r = CONFIG.nestRadius + CONFIG.dropletRadius;
+    const r = CONFIG.nestRadius + k.radius;
     if (n.alive && (d.x - n.x) ** 2 + (d.y - n.y) ** 2 < r * r) {
-      damageNest(state, n, CONFIG.dropletDamage, d.owner);
+      damageNest(state, n, k.damage, d.owner);
       return false;
     }
   }
   for (const e of state.enemies) {
-    const r = enemyRadius(e) + CONFIG.dropletRadius;
+    const r = enemyRadius(e) + k.radius;
     if ((d.x - e.x) ** 2 + (d.y - e.y) ** 2 < r * r) {
       state.events.push({ type: 'enemyHit', x: d.x, y: d.y });
-      damageEnemy(state, e, CONFIG.dropletDamage, d.owner);
-      purifyBy(state, d.owner, d.x, d.y, CONFIG.dropletTrailRadius * 1.5, d.fromUlt);
+      damageEnemy(state, e, k.damage, d.owner);
+      purifyBy(state, d.owner, d.x, d.y, k.trailRadius * 1.5, d.fromUlt);
       return false;
     }
   }
   if (d.life <= 0) {
-    purifyBy(state, d.owner, d.x, d.y, CONFIG.dropletSplatRadius, d.fromUlt);
+    purifyBy(state, d.owner, d.x, d.y, k.splatRadius, d.fromUlt);
     return false;
   }
-  purifyBy(state, d.owner, d.x, d.y, CONFIG.dropletTrailRadius, d.fromUlt);
+  purifyBy(state, d.owner, d.x, d.y, k.trailRadius, d.fromUlt);
   return true;
 }
 
@@ -866,6 +998,8 @@ export function minWaterToFire(weapon: WeaponId): number {
       return WEAPONS.drill.fire.waterPerSec / CONFIG.tickRate;
     case 'dew':
       return WEAPONS.dew.fire.water;
+    case 'spritzer':
+      return WEAPONS.spritzer.fire.water;
     default:
       return CONFIG.waterPerDroplet;
   }

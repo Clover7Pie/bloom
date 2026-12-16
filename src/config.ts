@@ -248,7 +248,29 @@ export const WEAPONS = {
     waterMax: 100,
     speedMul: 1.1,
     castRange: 380,
-    ultArea: 60,
+    ultArea: 80, // 向日葵淨化周圍的半徑
+    fire: {
+      interval: 1 / 20, // 每秒 20 發
+      range: 170,
+      spread: 0.35, // 弧度，左右隨機散布（噴壺是 0.16）
+      minReach: 0.5, // 落點最近在射程的幾成
+      speed: 560,
+      damage: 5,
+      water: 0.55, // 每發耗水
+      radius: 4, // 水滴的命中半徑
+      splatRadius: 30, // 落地淨化半徑
+      trailRadius: 7, // 飛行路徑上的淨化半徑
+    },
+    ult: {
+      duration: 15,
+      hp: 150,
+      radius: 18, // 向日葵的身體半徑（被咬、被孢子打到的判定）
+      range: 200, // 自動攻擊的範圍
+      interval: 1 / 6, // 每秒噴 6 發
+      spread: 0.08,
+      auraRadius: 80, // 淨化周圍的半徑
+      auraInterval: 0.5, // 每隔多久淨化一次周圍
+    },
   },
   balloon: {
     name: '水球投擲器',

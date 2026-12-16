@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { CONFIG, WEAPONS, type WeaponId } from '../config';
 import { applyRoot, applySlow, applyVuln, hurtPlayer } from './combat';
-import { PURIFIED } from './ground';
+import { PURIFIED, WITHERED } from './ground';
 import { makeMap } from './map';
 import { addEnemy, createGame, step } from './sim';
 import { IDLE_INPUT, type GameState, type PlayerInput } from './types';
@@ -39,7 +39,7 @@ function throughput(weapon: WeaponId): number {
 }
 
 /** 已經實作完成的武器；吞吐量要在噴壺的 ±25% 內。 */
-const DONE: WeaponId[] = ['can', 'balloon', 'hose', 'jet', 'seeder', 'mister', 'blower', 'drill', 'dew'];
+const DONE: WeaponId[] = ['can', 'balloon', 'hose', 'jet', 'seeder', 'mister', 'blower', 'drill', 'dew', 'spritzer'];
 
 describe('選武器', () => {
   it('開局時每個玩家拿到自己選的武器，起始水量等於該武器的水量上限', () => {
@@ -1314,6 +1314,193 @@ describe('大絕：甘霖', () => {
     run(s, DT_TICKS(0.2));
     hurtPlayer(s, c, 30);
     expect(c.hp).toBe(CONFIG.maxHp - 30);
+  });
+});
+
+describe('連發噴瓶', () => {
+  const F = WEAPONS.spritzer.fire;
+
+  /** 朝右連射 sec 秒，回傳看過的每一發水滴（第一次出現時的位置與方向）。 */
+  function shoot(s: GameState, sec: number) {
+    const seen = new Map<number, { x: number; y: number; a: number; far: number }>();
+    const p = s.players[0];
+    for (let i = 0; i < DT_TICKS(sec); i++) {
+      step(s, { a: input({ fire: true, aim: 0 }) });
+      for (const b of s.projectiles) {
+        if (b.kind !== 'spritz') continue;
+        const d = Math.hypot(b.x - p.x, b.y - p.y);
+        const got = seen.get(b.id);
+        if (got) got.far = Math.max(got.far, d);
+        else seen.set(b.id, { x: b.x, y: b.y, a: Math.atan2(b.vy, b.vx), far: d });
+      }
+    }
+    return [...seen.values()];
+  }
+
+  it('按住攻擊每秒射出 20 發，散布比噴壺大', () => {
+    const s = openGame('spritzer');
+    placeAt(s, 400, 400);
+    const shots = shoot(s, 1);
+    expect(shots.length).toBeGreaterThanOrEqual(19);
+    expect(shots.length).toBeLessThanOrEqual(21);
+    const widest = Math.max(...shots.map((d) => Math.abs(d.a)));
+    expect(widest).toBeGreaterThan(CONFIG.dropletSpread * 1.3);
+    expect(widest).toBeLessThanOrEqual(F.spread + 1e-9);
+  });
+
+  it('射程 170：水滴不會飛超過射程', () => {
+    const s = openGame('spritzer');
+    placeAt(s, 400, 400);
+    const shots = shoot(s, 1);
+    expect(Math.max(...shots.map((d) => d.far))).toBeLessThanOrEqual(F.range + 1e-6);
+    expect(Math.max(...shots.map((d) => d.far))).toBeGreaterThan(F.range * 0.85);
+  });
+
+  it('單發傷害 5', () => {
+    const s = openGame('spritzer');
+    placeAt(s, 400, 400);
+    const bug = addEnemy(s, 'bug', 470, 400);
+    applyRoot(bug, 99);
+    bug.hp = 1000;
+    shoot(s, 0.5);
+    const lost = 1000 - bug.hp;
+    expect(lost).toBeGreaterThan(0);
+    expect(lost % F.damage).toBe(0);
+  });
+
+  it('移速比噴壺快一成', () => {
+    const s = openGame('spritzer');
+    s.ground.paint(800, 200, 300, PURIFIED);
+    const p = placeAt(s, 700, 200);
+    run(s, DT_TICKS(0.5), { a: input({ mx: 1 }) });
+    expect(p.x - 700).toBeCloseTo(CONFIG.speedNormal * 1.1 * 0.5, 0);
+  });
+});
+
+describe('大絕：向日葵哨兵', () => {
+  const U = WEAPONS.spritzer.ult;
+
+  /** 施放者在 (400, 400)，向日葵種在 (700, 400)。 */
+  function flowerGame() {
+    const s = openGame('spritzer');
+    const p = placeAt(s, 400, 400);
+    p.ult = 1;
+    step(s, { a: input({ ult: true, aim: 0, aimDist: 300 }) });
+    return { s, p, f: s.summons[0] };
+  }
+
+  it('在滑鼠位置種下向日葵，血量 150，存在 15 秒後消失', () => {
+    const { s, p } = flowerGame();
+    expect(s.summons).toHaveLength(1);
+    expect(s.summons[0]).toMatchObject({ kind: 'sunflower', x: 700, y: 400, hp: U.hp, owner: p.id });
+    run(s, DT_TICKS(U.duration) - 2);
+    expect(s.summons).toHaveLength(1);
+    run(s, 3);
+    expect(s.summons).toHaveLength(0);
+    expect(s.events.some((e) => e.type === 'summonGone' && !e.killed)).toBe(true);
+  });
+
+  it('滑鼠超出施放距離時，向日葵種在最遠處', () => {
+    const s = openGame('spritzer');
+    const p = placeAt(s, 400, 400);
+    p.ult = 1;
+    step(s, { a: input({ ult: true, aim: 0, aimDist: 5000 }) });
+    expect(s.summons[0].x).toBeCloseTo(400 + WEAPONS.spritzer.castRange, 5);
+  });
+
+  it('滑鼠指在石牆上時，向日葵種在牆前面的空地上', () => {
+    const map = makeMap({ width: 1600, height: 800, spawn: { x: 200, y: 400, radius: 100 }, obstacles: [{ x: 650, y: 300, w: 100, h: 200, kind: 'wall' }] });
+    const s = createGame({ players: [{ id: 'a', name: '阿花', color: 0, weapon: 'spritzer' }], seed: 1, map });
+    const p = placeAt(s, 400, 400);
+    p.ult = 1;
+    step(s, { a: input({ ult: true, aim: 0, aimDist: 300 }) });
+    const f = s.summons[0];
+    expect(f.y).toBe(400);
+    expect(f.x).toBeLessThanOrEqual(650 - U.radius);
+    expect(f.x).toBeGreaterThan(650 - U.radius - 10);
+  });
+
+  it('自動朝範圍內的怪物噴水，擊殺記在擁有者身上', () => {
+    const { s, p } = flowerGame();
+    const bug = addEnemy(s, 'bug', 700 + U.range - 20, 400);
+    applyRoot(bug, 99);
+    run(s, DT_TICKS(6));
+    expect(s.enemies).toHaveLength(0);
+    expect(p.stats.kills).toBe(1);
+  });
+
+  it('範圍外的怪物不打', () => {
+    const { s } = flowerGame();
+    const bug = addEnemy(s, 'bug', 700 + U.range + 60, 400);
+    applyRoot(bug, 99);
+    run(s, DT_TICKS(2));
+    expect(bug.hp).toBe(CONFIG.bugHp);
+  });
+
+  it('持續淨化周圍；淨化不集氣，但記入擁有者的淨化統計', () => {
+    const { s, p } = flowerGame();
+    expect(p.stats.purified).toBeGreaterThan(50); // 種下就淨化一圈
+    s.ground.paint(700, 400, U.auraRadius + 20, WITHERED); // 被枯萎回去之後，會再淨化回來
+    const before = p.stats.purified;
+    run(s, DT_TICKS(1));
+    expect(p.ult).toBe(0);
+    expect(p.stats.purified).toBeGreaterThan(before + 50);
+    expect(s.ground.at(700 + U.auraRadius - 15, 400)).toBe(PURIFIED);
+    expect(s.ground.at(700, 400 - U.auraRadius + 15)).toBe(PURIFIED);
+  });
+
+  it('附近同時有玩家和向日葵時，枯萎蟲去咬向日葵', () => {
+    const { s, p, f } = flowerGame();
+    p.x = 620;
+    p.y = 470;
+    const bug = addEnemy(s, 'bug', 640, 500); // 離玩家比較近
+    bug.hp = 99999;
+    run(s, DT_TICKS(3));
+    expect(f.hp).toBeLessThan(U.hp);
+    expect(s.events.some((e) => e.type === 'playerHurt')).toBe(false);
+    expect(Math.hypot(bug.x - f.x, bug.y - f.y)).toBeLessThan(Math.hypot(bug.x - p.x, bug.y - p.y));
+  });
+
+  it('孢子打到向日葵會扣血', () => {
+    const { s, p, f } = flowerGame();
+    p.x = 100; // 玩家離孢子噴吐者很遠
+    const spitter = addEnemy(s, 'spitter', 700, 400 - U.range - 80);
+    spitter.hp = 99999;
+    run(s, DT_TICKS(4));
+    expect(s.events.some((e) => e.type === 'sporeLand')).toBe(true);
+    expect(f.hp).toBeLessThan(U.hp);
+  });
+
+  it('被打死就提早消失並送出事件', () => {
+    const { s, f } = flowerGame();
+    f.hp = 5;
+    const bug = addEnemy(s, 'bug', 740, 400);
+    bug.hp = 99999;
+    run(s, DT_TICKS(2));
+    expect(s.summons).toHaveLength(0);
+    expect(s.events.some((e) => e.type === 'summonGone' && e.killed && e.kind === 'sunflower')).toBe(true);
+  });
+
+  it('擁有者倒地後照常存在並記入統計；擁有者離開後照常存在，但不記給任何人', () => {
+    for (const leave of ['down', 'gone'] as const) {
+      const { s, p } = flowerGame();
+      if (leave === 'down') {
+        p.hp = 0;
+        p.downed = true;
+        p.respawnTimer = 99;
+      } else {
+        s.players = [];
+      }
+      const kills = p.stats.kills;
+      const bug = addEnemy(s, 'bug', 700 + U.range - 20, 400);
+      applyRoot(bug, 99);
+      const before = s.ground.purifiedCount;
+      run(s, DT_TICKS(6));
+      expect(s.summons).toHaveLength(1);
+      expect(s.enemies).toHaveLength(0);
+      expect(s.ground.purifiedCount).toBeGreaterThan(before);
+      expect(p.stats.kills).toBe(leave === 'down' ? kills + 1 : kills);
+    }
   });
 });
 

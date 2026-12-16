@@ -1,6 +1,7 @@
 // 房主會話：管理大廳、跑權威模擬、送快照給所有客戶端。
 import { CONFIG, DEFAULT_WEAPON, isWeaponId, type WeaponId } from '../config';
 import { createGame, step } from '../sim/sim';
+import { summonMaxHp } from '../sim/weapons';
 import { IDLE_INPUT, type GameEvent, type GameState, type MatchResult, type PlayerInput, type PlayerSlot, type Projectile } from '../sim/types';
 import { encodeCellDiff, round1, sanitizeInput, type HostMsg, type Snapshot } from './protocol';
 import type { HostEndpoint, Link } from './transport';
@@ -219,6 +220,7 @@ export class HostSession implements GameSession {
         .map((b) => ({ id: b.id, x: round1(b.x), y: round1(b.y), p: Math.round(progressOf(b) * 100) / 100, f: b.falling ? 1 : 0 })),
       zones: game.zones.map((z) => ({ id: z.id, k: z.kind, x: round1(z.x), y: round1(z.y), r: z.r, l: round1(z.left) })),
       bubbles: game.projectiles.filter((b) => b.kind === 'bubble').map((b) => ({ id: b.id, x: round1(b.x), y: round1(b.y) })),
+      summons: game.summons.map((s) => ({ id: s.id, k: s.kind, x: round1(s.x), y: round1(s.y), hp: Math.round(s.hp), l: round1(s.left), a: Math.round(s.aim * 100) / 100, f: s.firing ? 1 : 0, o: s.owner })),
       g,
       ev,
     };
@@ -240,6 +242,7 @@ export class HostSession implements GameSession {
         .map((b) => ({ id: b.id, x: b.x, y: b.y, progress: progressOf(b), falling: b.falling })),
       zones: game.zones.map((z) => ({ id: z.id, kind: z.kind, x: z.x, y: z.y, r: z.r, left: z.left })),
       bubbles: game.projectiles.filter((b) => b.kind === 'bubble').map((b) => ({ id: b.id, x: b.x, y: b.y })),
+      summons: game.summons.map((s) => ({ id: s.id, kind: s.kind, x: s.x, y: s.y, hp: s.hp, maxHp: summonMaxHp(s.kind), left: s.left, aim: s.aim, firing: s.firing, owner: s.owner })),
       timeLeft: game.timeLeft,
     };
   }

@@ -78,6 +78,7 @@ const SPRAY_LOOPS: Partial<Record<WeaponId, { freq: number; q: number; gain: num
   mister: { freq: 7500, q: 0.35, gain: 0.08 }, // 霧化的嘶嘶聲：高頻、頻寬很寬
   blower: { freq: 700, q: 0.45, gain: 0.13 }, // 吹葉機的風聲：低沉的轟轟聲
   drill: { freq: 220, q: 6, gain: 0.16 }, // 鑽頭的嗡嗡聲：窄頻、低沉
+  spritzer: { freq: 3800, q: 1.1, gain: 0.05 }, // 連發噴瓶：細細的水霧聲，主要靠連射的噠噠聲
 };
 
 export class AudioEngine {
@@ -258,6 +259,17 @@ export class AudioEngine {
     this.sprayFilter?.Q.setTargetAtTime(loop.q, ctx.currentTime, 0.05);
     this.sprayGain.gain.setTargetAtTime(on ? loop.gain : 0, ctx.currentTime, 0.03);
     if (on && weapon === 'seeder') this.seedPatter(ctx.currentTime);
+    if (on && weapon === 'spritzer') this.spritzPatter(ctx.currentTime);
+  }
+
+  private nextSpritz = 0;
+
+  /** 連發噴瓶：每秒 20 下又短又脆的「噠」。 */
+  private spritzPatter(t: number) {
+    if (t < this.nextSpritz) return;
+    this.nextSpritz = (t - this.nextSpritz > 0.1 ? t : this.nextSpritz) + 0.05; // 照固定節奏排下一下；停過一陣子就從現在重新起算，不補打
+    this.noiseHit(t, 0.025, 0.07, 'bandpass', 3200 + Math.random() * 800, this.sfxBus, 2);
+    this.tone(1500 + Math.random() * 200, t, 0.02, 'square', 0.015, this.sfxBus, 0.001);
   }
 
   private nextPatter = 0;
@@ -375,6 +387,20 @@ export class AudioEngine {
           [0, 0.12, 0.22].forEach((d) => this.tone(140 + d * 300, t + d, 0.12, 'square', 0.05 * v, this.sfxBus, 0.005, 90));
           break;
         }
+        case 'summonGone': {
+          const v = near(e.x, e.y);
+          if (v <= 0) break;
+          if (e.killed) {
+            // 向日葵被打死：往下垂的哀鳴＋折斷聲
+            this.tone(660, t, 0.6, 'triangle', 0.18 * v, this.sfxBus, 0.005, 160);
+            this.noiseHit(t, 0.18, 0.15 * v, 'bandpass', 1200, this.sfxBus, 1.5, 300);
+          } else {
+            // 時間到：輕輕的兩聲往下
+            this.tone(midiHz(79), t, 0.3, 'sine', 0.08 * v, this.sfxBus, 0.01);
+            this.tone(midiHz(72), t + 0.12, 0.4, 'sine', 0.07 * v, this.sfxBus, 0.01);
+          }
+          break;
+        }
         case 'healed': {
           // 露珠補給：兩聲清亮的叮咚（被補的人和施放者聽得最清楚）
           const v = e.id === selfId || e.by === selfId ? 1 : near(e.x, e.y) * 0.6;
@@ -431,6 +457,13 @@ export class AudioEngine {
         this.noiseHit(t, 0.6, 0.22 * v, 'bandpass', 500, this.sfxBus, 1.2, 4500);
         this.tone(180, t, 0.35, 'triangle', 0.15 * v, this.sfxBus, 0.01, 520);
         [67, 71, 74, 79, 83, 86].forEach((m, i) => this.tone(midiHz(m), t + 0.08 + i * 0.045, 0.28, 'triangle', 0.1 * v, this.sfxBus));
+        break;
+      case 'spritzer':
+        // 種下向日葵：「咚」一聲埋進土裡，接著明亮地長出來
+        this.tone(120, t, 0.25, 'sine', 0.3 * v, this.sfxBus, 0.003, 60);
+        this.noiseHit(t, 0.15, 0.12 * v, 'lowpass', 800, this.sfxBus);
+        this.tone(260, t + 0.12, 0.45, 'triangle', 0.1 * v, this.sfxBus, 0.02, 780);
+        [72, 76, 79, 84].forEach((m, i) => this.tone(midiHz(m), t + 0.3 + i * 0.07, 0.35, 'triangle', 0.09 * v, this.sfxBus));
         break;
       case 'dew':
         // 甘霖：溫暖的和弦慢慢浮起＋一串往上的鐘聲（全隊都聽得到）

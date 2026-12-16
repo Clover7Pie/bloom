@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CONFIG } from '../config';
+import { CONFIG, WEAPONS } from '../config';
 import { addEnemy } from '../sim/sim';
 import { IDLE_INPUT, type PlayerInput } from '../sim/types';
 import { ClientSession } from './client';
@@ -408,6 +408,34 @@ describe('露珠瓶的同步', () => {
       expect(c.result!.players[0].stats.healed).toBe(healed);
       expect(c.result!.players[1].stats.healed).toBe(0);
     }
+  });
+});
+
+describe('向日葵哨兵的同步', () => {
+  it('客戶端看得到向日葵、它的血量和噴水方向；被打死後消失', () => {
+    const { net, host, clients } = setup(['小明']);
+    host.pickWeapon('spritzer');
+    net.flush();
+    host.start();
+    net.flush();
+    const game = host.game!;
+    const me = game.players[0];
+    me.ult = 1;
+    host.tick({ ...IDLE_INPUT, ult: true, aim: 0, aimDist: 200 });
+    net.flush();
+    const flower = game.summons[0];
+    flower.hp = 77;
+    for (let i = 0; i < 3; i++) tickAll(net, host, clients);
+    const seen = clients[0].view(0)!.summons;
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({ kind: 'sunflower', hp: 77, maxHp: WEAPONS.spritzer.ult.hp, owner: me.id });
+    expect(seen[0].x).toBeCloseTo(flower.x, 0);
+    expect(seen[0].firing).toBe(false);
+    flower.hp = 1;
+    addEnemy(game, 'bug', flower.x + 20, flower.y).hp = 99999;
+    for (let i = 0; i < 30; i++) tickAll(net, host, clients);
+    expect(game.summons).toHaveLength(0);
+    expect(clients[0].view(0)!.summons).toHaveLength(0);
   });
 });
 

@@ -2,7 +2,7 @@
 import type { WeaponId } from '../config';
 import type { Ground } from '../sim/ground';
 import type { MapDef } from '../sim/map';
-import type { Buff, EnemyKind, GameEvent, MatchResult, PlayerInput, PlayerSlot, ZoneKind } from '../sim/types';
+import type { Buff, EnemyKind, GameEvent, MatchResult, PlayerInput, PlayerSlot, SummonKind, ZoneKind } from '../sim/types';
 
 export interface ViewPlayer extends PlayerSlot {
   x: number;
@@ -60,6 +60,19 @@ export interface ViewZone {
   left: number;
 }
 
+export interface ViewSummon {
+  id: number;
+  kind: SummonKind;
+  x: number;
+  y: number;
+  hp: number;
+  maxHp: number;
+  left: number;
+  aim: number;
+  firing: boolean;
+  owner: string;
+}
+
 export interface View {
   map: MapDef;
   ground: Ground;
@@ -71,6 +84,7 @@ export interface View {
   balloons: ViewBalloon[];
   bubbles: { id: number; x: number; y: number }[]; // 露珠水泡
   zones: ViewZone[];
+  summons: ViewSummon[];
   timeLeft: number;
 }
 

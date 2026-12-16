@@ -94,7 +94,7 @@ export interface Nest {
  * 彈體。drop = 噴壺的水滴；balloon = 拋物線水球（地面位置直線移動，落地才結算）。
  * falling = 從空中直直落下（豪雨），fromUlt = 大絕產生的，淨化不集氣。
  */
-export type ProjectileKind = 'drop' | 'balloon' | 'jet' | 'bubble';
+export type ProjectileKind = 'drop' | 'spritz' | 'balloon' | 'jet' | 'bubble';
 
 export interface Projectile {
   id: number;
@@ -144,6 +144,27 @@ export interface Zone {
   spawned: number; // 豪雨：已經落下幾顆水球；晨霧：已經淨化了幾處地面
 }
 
+/** 召喚物的種類。目前只有向日葵哨兵。 */
+export type SummonKind = 'sunflower';
+
+/**
+ * 召喚物：放在場上、有血量和剩餘時間的幫手。怪物在仇恨範圍內會優先攻擊它。
+ * 擁有者倒地或斷線後照常存在；擁有者斷線後，它的擊殺和淨化不記給任何人。
+ */
+export interface Summon {
+  id: number;
+  kind: SummonKind;
+  x: number;
+  y: number;
+  hp: number;
+  left: number; // 剩餘秒數
+  owner: string;
+  aim: number; // 最後一次瞄準的方向
+  firing: boolean; // 這一格有沒有目標可以噴
+  fireCd: number; // 下一發的倒數
+  auraCd: number; // 下一次淨化周圍的倒數
+}
+
 export interface Spore {
   id: number;
   x: number;
@@ -168,6 +189,7 @@ export type GameEvent =
   | { type: 'dashNest'; x: number; y: number } // 衝刺撞到巢穴
   | { type: 'healed'; id: string; by: string; x: number; y: number } // 露珠水泡補給了隊友
   | { type: 'blessed'; id: string; x: number; y: number } // 被甘霖補滿
+  | { type: 'summonGone'; kind: SummonKind; x: number; y: number; killed: boolean } // 召喚物被打死（killed）或時間到消失
   | { type: 'enemySpawn'; x: number; y: number }
   | { type: 'shot'; by: string; weapon: WeaponId; x: number; y: number; a: number }
   | { type: 'splash'; x: number; y: number; r: number }
@@ -195,6 +217,7 @@ export interface GameState {
   nests: Nest[];
   projectiles: Projectile[];
   zones: Zone[];
+  summons: Summon[];
   spores: Spore[];
   events: GameEvent[];
   nextId: number;

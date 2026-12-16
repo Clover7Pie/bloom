@@ -1,10 +1,10 @@
 import { CONFIG, difficultyFor, WEAPONS } from '../config';
-import { enemyRadius, hurtPlayer, inFog, nestSolids } from './combat';
+import { enemyRadius, hurtPlayer, hurtSummon, inFog, nestSolids } from './combat';
 import { Ground, PURIFIED, WITHERED } from './ground';
 import { MAIN_MAP, type MapDef } from './map';
 import { advanceBuff, movePlayer, resolveCircle, speedMulOf } from './movement';
 import { randRange } from './rng';
-import { castUlt, dashPlayer, fireWeapon, updateBuff, updateProjectiles, updateZones, waterMaxOf } from './weapons';
+import { castUlt, dashPlayer, fireWeapon, updateBuff, updateProjectiles, updateSummons, updateZones, waterMaxOf } from './weapons';
 import {
   IDLE_INPUT,
   type Enemy,
@@ -14,6 +14,7 @@ import {
   type Player,
   type PlayerInput,
   type PlayerSlot,
+  type Summon,
 } from './types';
 
 export interface CreateGameOptions {
@@ -49,6 +50,7 @@ export function createGame({ players, seed, map = MAIN_MAP }: CreateGameOptions)
     nests: [],
     projectiles: [],
     zones: [],
+    summons: [],
     spores: [],
     events: [],
     nextId: 1,
@@ -109,6 +111,7 @@ export function step(state: GameState, inputs: Record<string, PlayerInput>): voi
   for (const p of state.players) updatePlayer(state, p, inputs[p.id] ?? IDLE_INPUT, dt);
   for (const n of state.nests) if (n.alive) updateNest(state, n, dt);
   for (const e of [...state.enemies]) updateEnemy(state, e, dt);
+  updateSummons(state, dt);
   updateProjectiles(state, dt);
   updateZones(state, dt);
   updateSpores(state, dt);
@@ -158,6 +161,36 @@ function nearestVisible(state: GameState, x: number, y: number, range: number): 
     best = p;
   }
   return best;
+}
+
+/** 怪物的攻擊目標：召喚物或玩家。 */
+interface Target {
+  x: number;
+  y: number;
+  r: number;
+  summon: Summon | null;
+  player: Player | null;
+}
+
+/** 怪物找目標：範圍內的召喚物優先，其次才是看得見的玩家。 */
+function findTarget(state: GameState, x: number, y: number, range: number): Target | null {
+  let best: Summon | null = null;
+  let bestD = range * range;
+  for (const s of state.summons) {
+    const d = (s.x - x) ** 2 + (s.y - y) ** 2;
+    if (d > bestD) continue;
+    bestD = d;
+    best = s;
+  }
+  if (best) return { x: best.x, y: best.y, r: WEAPONS.spritzer.ult.radius, summon: best, player: null };
+  const p = nearestVisible(state, x, y, range);
+  return p ? { x: p.x, y: p.y, r: CONFIG.playerRadius, summon: null, player: p } : null;
+}
+
+/** 怪物打中目標。 */
+function hitTarget(state: GameState, t: Target, amount: number) {
+  if (t.summon) hurtSummon(state, t.summon, amount);
+  else if (t.player) hurtPlayer(state, t.player, amount);
 }
 
 /** 在範圍內找一格淨化地。pickNearest=false 時隨機挑一格。 */
@@ -210,7 +243,7 @@ function updateEnemy(state: GameState, e: Enemy, dt: number) {
   e.attackCd -= dt;
 
   if (e.kind === 'bug') {
-    const target = nearestVisible(state, e.x, e.y, CONFIG.bugAggroRange);
+    const target = findTarget(state, e.x, e.y, CONFIG.bugAggroRange);
     if (target) {
       e.goalX = target.x;
       e.goalY = target.y;
@@ -233,15 +266,15 @@ function updateEnemy(state: GameState, e: Enemy, dt: number) {
     const dx = e.goalX - e.x;
     const dy = e.goalY - e.y;
     const dist = Math.hypot(dx, dy);
-    const stopAt = target ? r + CONFIG.playerRadius : 2;
+    const stopAt = target ? r + target.r : 2;
     const speed = CONFIG.bugSpeed * (state.ground.at(e.x, e.y) === PURIFIED ? CONFIG.enemySlowOnPurified : 1) * (1 - e.slow);
     if (dist > stopAt) moveEnemy(state, e, Math.atan2(dy, dx), Math.min(dist - stopAt, speed * dt), dt);
     else resolveCircle(e, r, state.map, nestSolids(state));
     state.ground.paint(e.x, e.y, CONFIG.bugTrailRadius, WITHERED);
 
-    if (target && e.attackCd <= 0 && Math.hypot(target.x - e.x, target.y - e.y) <= r + CONFIG.playerRadius + 4) {
+    if (target && e.attackCd <= 0 && Math.hypot(target.x - e.x, target.y - e.y) <= r + target.r + 4) {
       e.attackCd = CONFIG.bugAttackCooldown;
-      hurtPlayer(state, target, CONFIG.bugDamage);
+      hitTarget(state, target, CONFIG.bugDamage);
     }
     return;
   }
@@ -249,7 +282,7 @@ function updateEnemy(state: GameState, e: Enemy, dt: number) {
   // 孢子噴吐者：站著不動，朝玩家或淨化地吐孢子
   resolveCircle(e, r, state.map, nestSolids(state));
   if (e.attackCd > 0) return;
-  const target = nearestVisible(state, e.x, e.y, CONFIG.spitterRange);
+  const target = findTarget(state, e.x, e.y, CONFIG.spitterRange);
   const aim = target ? { x: target.x, y: target.y } : findPurifiedCell(state, e.x, e.y, CONFIG.spitterRange, false);
   if (!aim) {
     e.attackCd = 0.5;
@@ -316,6 +349,11 @@ function updateSpores(state: GameState, dt: number) {
     for (const p of state.players) {
       if (Math.hypot(p.x - sp.x, p.y - sp.y) <= CONFIG.sporeDamageRadius + CONFIG.playerRadius) {
         hurtPlayer(state, p, CONFIG.sporeDamage);
+      }
+    }
+    for (const s of [...state.summons]) {
+      if (Math.hypot(s.x - sp.x, s.y - sp.y) <= CONFIG.sporeDamageRadius + WEAPONS.spritzer.ult.radius) {
+        hurtSummon(state, s, CONFIG.sporeDamage);
       }
     }
     state.events.push({ type: 'sporeLand', x: sp.x, y: sp.y });

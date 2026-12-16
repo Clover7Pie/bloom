@@ -3,7 +3,7 @@ import { CONFIG, type WeaponId } from '../config';
 import type { Ground } from '../sim/ground';
 import { advanceBuff, movePlayer, speedMulOf, stepDash, type Circle, type Mover } from '../sim/movement';
 import { createGame } from '../sim/sim';
-import { minWaterToFire, nextBeamAim } from '../sim/weapons';
+import { minWaterToFire, nextBeamAim, summonMaxHp } from '../sim/weapons';
 import type { Buff, Dash, GameEvent, GameState, MatchResult, PlayerInput, PlayerSlot } from '../sim/types';
 import { applyCellDiff, type HostMsg, type Snapshot } from './protocol';
 import type { Link } from './transport';
@@ -283,6 +283,7 @@ export class ClientSession implements GameSession {
       balloons: (latest?.balloons ?? []).map((b) => ({ id: b.id, progress: b.p, falling: b.f === 1, ...lerp('b', b.id, b.x, b.y) })),
       zones: (latest?.zones ?? []).map((z) => ({ id: z.id, kind: z.k, x: z.x, y: z.y, r: z.r, left: z.l })),
       bubbles: (latest?.bubbles ?? []).map((b) => ({ id: b.id, ...lerp('u', b.id, b.x, b.y) })),
+      summons: (latest?.summons ?? []).map((s) => ({ id: s.id, kind: s.k, x: s.x, y: s.y, hp: s.hp, maxHp: summonMaxHp(s.k), left: s.l, aim: s.a, firing: s.f === 1, owner: s.o })),
       timeLeft: latest?.timeLeft ?? mirror.timeLeft,
     };
   }
