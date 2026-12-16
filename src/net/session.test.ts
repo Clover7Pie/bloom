@@ -232,6 +232,30 @@ describe('晨霧與減速的同步', () => {
   });
 });
 
+describe('藤蔓牢籠的同步', () => {
+  it('客戶端看得到被定身、易傷的怪物，以及被禁止生怪的巢穴', () => {
+    const { net, host, clients } = setup(['小明']);
+    host.pickWeapon('blower');
+    net.flush();
+    host.start();
+    net.flush();
+    const game = host.game!;
+    const me = game.players[0];
+    const nest = game.nests[0];
+    me.x = nest.x;
+    me.y = nest.y + 200;
+    me.ult = 1;
+    addEnemy(game, 'spitter', nest.x + 60, nest.y);
+    host.tick({ ...IDLE_INPUT, ult: true, aim: -Math.PI / 2, aimDist: 200 });
+    net.flush();
+    for (let i = 0; i < 3; i++) tickAll(net, host, clients);
+    const v = clients[0].view(0)!;
+    expect(v.enemies[0]).toMatchObject({ rooted: true, vulnerable: true });
+    expect(v.nests.find((n) => n.id === nest.id)!.noSpawn).toBe(true);
+    expect(v.nests.filter((n) => n.noSpawn)).toHaveLength(1);
+  });
+});
+
 describe('自身強化的同步', () => {
   it('客戶端看得到其他玩家身上的強化效果和剩餘時間', () => {
     const { net, host, clients } = setup(['小明']);

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { CONFIG, WEAPONS, type WeaponId } from '../config';
-import { applySlow } from './combat';
+import { applyRoot, applySlow, applyVuln } from './combat';
 import { PURIFIED } from './ground';
 import { makeMap } from './map';
 import { addEnemy, createGame, step } from './sim';
@@ -39,7 +39,7 @@ function throughput(weapon: WeaponId): number {
 }
 
 /** 已經實作完成的武器；吞吐量要在噴壺的 ±25% 內。 */
-const DONE: WeaponId[] = ['can', 'balloon', 'hose', 'jet', 'seeder', 'mister'];
+const DONE: WeaponId[] = ['can', 'balloon', 'hose', 'jet', 'seeder', 'mister', 'blower'];
 
 describe('選武器', () => {
   it('開局時每個玩家拿到自己選的武器，起始水量等於該武器的水量上限', () => {
@@ -833,6 +833,163 @@ describe('怪物的減速狀態', () => {
     applySlow(e, 0.5, 0.5);
     run(s, DT_TICKS(0.6));
     expect(e.slow).toBe(0);
+  });
+});
+
+describe('吹葉機', () => {
+  const B = WEAPONS.blower;
+
+  it('錐形強風把範圍內的怪物往外推開', () => {
+    const blown = openGame('blower');
+    placeAt(blown, 600, 400);
+    const e = addEnemy(blown, 'bug', 700, 400);
+    run(blown, DT_TICKS(1), { a: input({ fire: true, aim: 0 }) });
+    expect(e.x).toBeGreaterThan(720); // 被吹得比原本更遠
+    const idle = openGame('blower');
+    placeAt(idle, 600, 400);
+    const f = addEnemy(idle, 'bug', 700, 400);
+    run(idle, DT_TICKS(1));
+    expect(f.x).toBeLessThan(660); // 沒吹的話牠會走過來
+  });
+
+  it('錐形範圍淨化、低傷害；範圍外不受影響', () => {
+    const s = openGame('blower');
+    placeAt(s, 600, 400);
+    const a = addEnemy(s, 'spitter', 700, 400);
+    const out = addEnemy(s, 'spitter', 600, 520);
+    a.hp = out.hp = 999;
+    run(s, DT_TICKS(0.3), { a: input({ fire: true, aim: 0 }) });
+    expect(s.ground.at(600 + B.fire.range - 15, 400)).toBe(PURIFIED);
+    expect(s.ground.at(600 + B.fire.range + 30, 400)).not.toBe(PURIFIED);
+    expect(s.ground.at(600, 520)).not.toBe(PURIFIED);
+    expect(a.hp).toBeLessThan(999);
+    expect(a.hp).toBeGreaterThan(999 - 10);
+    expect(out.hp).toBe(999);
+  });
+
+  it('錐形範圍內的孢子直接消失：不落地、不造成傷害，並送出事件', () => {
+    const s = openGame('blower');
+    const p = placeAt(s, 600, 400);
+    addEnemy(s, 'spitter', 900, 400);
+    let blown = 0;
+    let landed = 0;
+    for (let i = 0; i < DT_TICKS(6); i++) {
+      step(s, { a: input({ fire: true, aim: 0 }) });
+      blown += s.events.filter((e) => e.type === 'sporeBlown').length;
+      landed += s.events.filter((e) => e.type === 'sporeLand').length;
+      s.events.length = 0;
+      p.water = B.waterMax;
+    }
+    expect(blown).toBeGreaterThanOrEqual(2);
+    expect(landed).toBe(0);
+    expect(p.hp).toBe(CONFIG.maxHp);
+  });
+
+  it('對巢穴沒有推力，但照樣造成低傷害', () => {
+    const map = makeMap({ width: 1600, height: 800, spawn: { x: 100, y: 400, radius: 60 }, nests: [{ x: 700, y: 400 }] });
+    const s = createGame({ players: [{ id: 'a', name: '阿花', color: 0, weapon: 'blower' }], seed: 1, map });
+    placeAt(s, 600, 400);
+    const hp = s.nests[0].hp;
+    run(s, DT_TICKS(1), { a: input({ fire: true, aim: 0 }) });
+    expect(s.nests[0].x).toBe(700);
+    expect(s.nests[0].hp).toBeCloseTo(hp - B.fire.dps, 0);
+  });
+});
+
+describe('大絕：藤蔓牢籠', () => {
+  const U = WEAPONS.blower.ult;
+
+  /** 吹葉機玩家在 (400, 400)，在 (700, 400) 放藤蔓牢籠。 */
+  function cageGame(extra: WeaponId[] = []) {
+    const map = makeMap({ width: 1600, height: 800, spawn: { x: 400, y: 400, radius: 0 } });
+    const players = [{ id: 'a', name: '阿花', color: 0, weapon: 'blower' as WeaponId }, ...extra.map((w, i) => ({ id: `p${i}`, name: '隊友', color: i + 1, weapon: w }))];
+    const s = createGame({ players, seed: 1, map });
+    const p = s.players[0];
+    p.x = 400;
+    p.y = 400;
+    p.ult = 1;
+    return { s, p, cast: () => step(s, { a: input({ ult: true, aim: 0, aimDist: 300 }) }) };
+  }
+
+  it('範圍內的怪物被定身 5 秒：不移動也不攻擊；時間到後恢復', () => {
+    const { s, p, cast } = cageGame();
+    const bug = addEnemy(s, 'bug', 700, 400);
+    const free = addEnemy(s, 'bug', 1500, 400); // 範圍外、也在仇恨範圍外，自己四處走
+    cast();
+    const victim = s.players[0];
+    victim.x = 730; // 走到被定身的蟲旁邊，也不會被咬
+    victim.y = 400;
+    const fx = free.x;
+    run(s, DT_TICKS(U.duration - 0.5));
+    expect(bug.x).toBeCloseTo(700, 5);
+    expect(bug.y).toBeCloseTo(400, 5);
+    expect(s.events.some((e) => e.type === 'playerHurt')).toBe(false);
+    expect(Math.abs(free.x - fx)).toBeGreaterThan(20);
+    run(s, DT_TICKS(1.5));
+    expect(p.hp).toBeLessThan(CONFIG.maxHp); // 定身結束，牠咬上來了
+  });
+
+  it('被定身的孢子噴吐者也不吐孢子', () => {
+    const { s, cast } = cageGame();
+    addEnemy(s, 'spitter', 700, 400);
+    cast();
+    run(s, DT_TICKS(U.duration - 0.5));
+    expect(s.spores).toHaveLength(0);
+    expect(s.events.some((e) => e.type === 'sporeShot')).toBe(false);
+  });
+
+  it('易傷期間受到的傷害 +50%', () => {
+    const { s, cast } = cageGame(['jet']);
+    const caged = addEnemy(s, 'spitter', 700, 400);
+    caged.hp = 999;
+    cast();
+    const ally = s.players[1];
+    ally.x = 600;
+    ally.y = 400;
+    step(s, { p0: input({ fire: true, aim: 0 }) });
+    run(s, DT_TICKS(0.5));
+    expect(caged.hp).toBe(999 - WEAPONS.jet.fire.damage * U.vulnMul);
+  });
+
+  it('範圍內的巢穴這段時間不生怪，但照常蔓延；時間到後恢復生怪', () => {
+    const map = makeMap({ width: 1600, height: 800, spawn: { x: 400, y: 400, radius: 0 }, nests: [{ x: 700, y: 400 }] });
+    const s = createGame({ players: [{ id: 'a', name: '阿花', color: 0, weapon: 'blower' }], seed: 2, map });
+    const p = placeAt(s, 400, 400);
+    p.ult = 1;
+    s.nests[0].spawnTimer = 0.5;
+    s.ground.paint(700, 400, 300, PURIFIED);
+    const green = s.ground.purifiedCount;
+    step(s, { a: input({ ult: true, aim: 0, aimDist: 300 }) });
+    run(s, DT_TICKS(U.duration - 0.3));
+    expect(s.enemies).toHaveLength(0);
+    expect(s.ground.purifiedCount).toBeLessThan(green - 10); // 照常蔓延
+    run(s, DT_TICKS(1));
+    expect(s.enemies.length).toBeGreaterThan(0);
+  });
+
+  it('滑鼠超出施放距離時，放在最遠處', () => {
+    const { s } = cageGame();
+    const far = addEnemy(s, 'spitter', 400 + WEAPONS.blower.castRange + 100, 400);
+    const beyond = addEnemy(s, 'spitter', 400 + WEAPONS.blower.castRange + U.radius + 60, 400);
+    s.players[0].ult = 1;
+    step(s, { a: input({ ult: true, aim: 0, aimDist: 5000 }) });
+    expect(far.rootLeft).toBeGreaterThan(0);
+    expect(beyond.rootLeft).toBe(0);
+  });
+});
+
+describe('怪物的定身與易傷狀態', () => {
+  it('同類不疊加：時間取剩餘時間和新時間中較長的那個', () => {
+    const s = openGame('can');
+    const e = addEnemy(s, 'spitter', 900, 400);
+    applyRoot(e, 3);
+    applyRoot(e, 1);
+    expect(e.rootLeft).toBe(3);
+    applyRoot(e, 4);
+    expect(e.rootLeft).toBe(4);
+    applyVuln(e, 2);
+    applyVuln(e, 1);
+    expect(e.vulnLeft).toBe(2);
   });
 });
 

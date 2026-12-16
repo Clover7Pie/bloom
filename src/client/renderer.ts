@@ -31,7 +31,7 @@ interface Ring {
 }
 
 /** 用「噴壺水滴」粒子表現攻擊的武器（有自己外觀的武器不在這裡）。 */
-const SPRAY_VISUAL = (w: WeaponId) => w !== 'balloon' && w !== 'hose' && w !== 'jet' && w !== 'seeder' && w !== 'mister';
+const SPRAY_VISUAL = (w: WeaponId) => w !== 'balloon' && w !== 'hose' && w !== 'jet' && w !== 'seeder' && w !== 'mister' && w !== 'blower';
 
 /** 洪流之類的長條特效。 */
 interface Band {
@@ -245,6 +245,21 @@ export class Renderer {
         case 'enemyHit':
           this.burst(e.x, e.y, 3, 'speck', 90, '#ffffff');
           break;
+        case 'sporeBlown':
+          this.burst(e.x, e.y, 8, 'puff', 140, '#b98ad0');
+          this.burst(e.x, e.y, 6, 'speck', 180, '#ffffff');
+          break;
+        case 'vines':
+          // 藤蔓從地面竄出：一圈綠色的環往內收，加上噴出的葉子
+          this.rings.push({ x: e.x, y: e.y, r0: e.r, r1: e.r * 0.6, life: 0.7, max: 0.7, color: '#5a9a3a', width: 12 });
+          this.rings.push({ x: e.x, y: e.y, r0: 20, r1: e.r, life: 0.5, max: 0.5, color: '#c8ff9a', width: 5 });
+          for (let k = 0; k < 18; k++) {
+            const a = Math.random() * Math.PI * 2;
+            const d = e.r * Math.sqrt(Math.random());
+            this.burst(e.x + Math.cos(a) * d, e.y + Math.sin(a) * d, 2, 'petal', 90, PALETTE.grassLight);
+          }
+          this.shake = Math.max(this.shake, 7);
+          break;
         case 'sporeLand':
           this.rings.push({ x: e.x, y: e.y, r0: 6, r1: CONFIG.sporeWitherRadius, life: 0.35, max: 0.35, color: PALETTE.blightGlow, width: 5 });
           this.burst(e.x, e.y, 10, 'puff', 90, '#6b3577');
@@ -291,6 +306,11 @@ export class Renderer {
         this.shake = Math.max(this.shake, 8);
         break;
       }
+      case 'blower':
+        // 藤蔓牢籠：施放時身邊捲起一陣風（藤蔓本身由 vines 事件畫）
+        this.burst(x, y, 14, 'speck', 200, '#e4f4ff');
+        this.burst(x, y, 8, 'petal', 160, PALETTE.grassLight);
+        break;
       case 'mister':
         // 晨霧：噴頭噴出一大團霧（霧本身由場地效果畫）
         this.burst(x, y, 18, 'puff', 140, 'rgba(230,244,255,0.8)');
@@ -402,12 +422,18 @@ export class Renderer {
     ctx.drawImage(this.groundCanvas!, 0, 0);
     this.drawObstacles(view);
     for (const z of view.zones) this.drawZone(z, dt);
-    for (const n of view.nests) this.drawNest(n.x, n.y, n.hp / n.maxHp, n.alive);
+    for (const n of view.nests) {
+      this.drawNest(n.x, n.y, n.hp / n.maxHp, n.alive);
+      if (n.noSpawn) this.drawVines(n.x, n.y, CONFIG.nestRadius + 4, n.id);
+    }
     for (const sp of view.spores) this.drawSpore(sp.x, sp.y);
     for (const e of view.enemies) {
       if (e.kind === 'bug') this.drawBug(e.id, e.x, e.y, e.hp / CONFIG.bugHp);
       else this.drawSpitter(e.x, e.y, e.hp / CONFIG.spitterHp, e.id);
-      if (e.slow > 0) this.drawSlowed(e.x, e.y, e.kind === 'bug' ? CONFIG.bugRadius : CONFIG.spitterRadius, e.id);
+      const er = e.kind === 'bug' ? CONFIG.bugRadius : CONFIG.spitterRadius;
+      if (e.slow > 0) this.drawSlowed(e.x, e.y, er, e.id);
+      if (e.vulnerable) this.drawVulnerable(e.x, e.y, er);
+      if (e.rooted) this.drawVines(e.x, e.y, er + 2, e.id);
     }
     this.drawBands(dt);
     for (const p of view.players) this.drawBeam(p, view);
@@ -622,6 +648,41 @@ export class Renderer {
     if (frac < 1) this.hpBar(x, y - r - 12, 32, frac, '#e05ad8');
   }
 
+  /** 藤蔓纏繞：幾條綠色的藤蔓繞著身體，上面長著葉子。 */
+  private drawVines(x: number, y: number, r: number, seed: number) {
+    const ctx = this.ctx;
+    ctx.lineCap = 'round';
+    for (let k = 0; k < 4; k++) {
+      const a0 = hash01(seed * 5 + k) * Math.PI * 2;
+      const sway = Math.sin(this.time * 2 + k) * 0.08;
+      ctx.strokeStyle = k % 2 ? '#3f7a2e' : '#5a9a3a';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.ellipse(x, y + 2, r + 2, (r + 2) * 0.55, a0 * 0.3 + sway, a0, a0 + Math.PI * 1.3);
+      ctx.stroke();
+      const la = a0 + Math.PI * 1.3;
+      ctx.fillStyle = PALETTE.grassLight;
+      ctx.beginPath();
+      ctx.ellipse(x + Math.cos(la) * (r + 2), y + 2 + Math.sin(la) * (r + 2) * 0.55, 4, 2.2, la, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.lineCap = 'butt';
+  }
+
+  /** 易傷中的怪物：一圈閃爍的紅色外框。 */
+  private drawVulnerable(x: number, y: number, r: number) {
+    const ctx = this.ctx;
+    ctx.globalAlpha = 0.55 + Math.sin(this.time * 10) * 0.25;
+    ctx.strokeStyle = '#ff5a5a';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath();
+    ctx.arc(x, y, r + 7, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.globalAlpha = 1;
+  }
+
   /** 減速中的怪物：身上罩著一層水氣，幾顆小水珠慢慢繞著轉。 */
   private drawSlowed(x: number, y: number, r: number, id: number) {
     const ctx = this.ctx;
@@ -787,6 +848,21 @@ export class Renderer {
     ctx.translate(p.x + Math.cos(p.aim) * (r - 2), p.y + Math.sin(p.aim) * (r - 2));
     ctx.rotate(p.aim);
     switch (p.weapon) {
+      case 'blower': {
+        // 吹葉機：橘色機身＋長長的吹管
+        ctx.fillStyle = '#e8862a';
+        roundRect(ctx, -6, -7, 14, 14, 4);
+        ctx.fill();
+        ctx.strokeStyle = '#a65a14';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+        ctx.fillStyle = '#5b5f63';
+        roundRect(ctx, 7, -3.5, 20, 7, 2);
+        ctx.fill();
+        ctx.fillStyle = '#3b3f43';
+        ctx.fillRect(25, -4.5, 3, 9);
+        break;
+      }
       case 'mister': {
         // 霧化噴頭：藍色小瓶身＋往外張開的扇形噴頭
         ctx.fillStyle = '#5a9fd6';
@@ -1192,6 +1268,37 @@ export class Renderer {
     this.sprayAcc.set(p.id, acc);
   }
 
+  /** 吹葉機：錐形裡快速往前竄的風線，夾著一點水霧和葉片。 */
+  private emitWind(p: ViewPlayer, dt: number) {
+    if (!p.spraying || p.submerged || p.downed) {
+      this.sprayAcc.delete(p.id);
+      return;
+    }
+    const f = WEAPONS.blower.fire;
+    let acc = (this.sprayAcc.get(p.id) ?? 0) + dt * 45;
+    while (acc >= 1) {
+      acc -= 1;
+      const a = p.aim + (Math.random() * 2 - 1) * f.halfAngle;
+      const v = 600 + Math.random() * 250;
+      const muzzle = CONFIG.playerRadius + 18;
+      const life = Math.max(0.05, (f.range - muzzle) / v);
+      const r = Math.random();
+      this.particles.push({
+        x: p.x + Math.cos(a) * muzzle,
+        y: p.y + Math.sin(a) * muzzle,
+        vx: Math.cos(a) * v,
+        vy: Math.sin(a) * v,
+        life,
+        max: life,
+        size: r < 0.7 ? 1.6 : 3,
+        color: r < 0.7 ? 'rgba(240,248,255,0.8)' : r < 0.9 ? PALETTE.water : PALETTE.grassLight,
+        kind: r < 0.9 ? 'streak' : 'petal',
+        spin: a,
+      });
+    }
+    this.sprayAcc.set(p.id, acc);
+  }
+
   /** 純視覺的噴灑水滴（真正的淨化由房主模擬）。 */
   private emitSpray(players: ViewPlayer[], dt: number) {
     for (const p of players) {
@@ -1201,6 +1308,10 @@ export class Renderer {
       }
       if (p.weapon === 'mister') {
         this.emitMist(p, dt);
+        continue;
+      }
+      if (p.weapon === 'blower') {
+        this.emitWind(p, dt);
         continue;
       }
       if (!p.spraying || p.submerged || p.downed || !SPRAY_VISUAL(p.weapon)) {

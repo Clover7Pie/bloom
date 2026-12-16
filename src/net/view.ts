@@ -26,6 +26,8 @@ export interface ViewEnemy {
   y: number;
   hp: number;
   slow: number; // 減速幅度 0..1，0 = 沒有減速
+  rooted: boolean;
+  vulnerable: boolean;
 }
 
 export interface ViewNest {
@@ -35,6 +37,7 @@ export interface ViewNest {
   hp: number;
   maxHp: number;
   alive: boolean;
+  noSpawn: boolean; // 被藤蔓牢籠禁止生怪
 }
 
 export interface ViewBalloon {

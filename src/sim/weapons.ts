@@ -2,7 +2,7 @@
 // 依玩家的武器分派到各自的行為。
 import { CONFIG, WEAPONS, type WeaponId } from '../config';
 import { BLOCKED, type Ground } from './ground';
-import { applySlow, damageEnemy, damageNest, distToSegment, enemyRadius, purifyBy, purifyLine, purifySector } from './combat';
+import { applyRoot, applySlow, applyVuln, damageEnemy, damageNest, distToSegment, enemyRadius, purifyBy, purifyLine, purifySector } from './combat';
 import { randRange } from './rng';
 import type { GameState, Player, PlayerInput, Projectile, Zone } from './types';
 
@@ -21,6 +21,8 @@ export function fireWeapon(state: GameState, p: Player, input: PlayerInput, dt: 
       return fireSeeder(state, p, dt);
     case 'mister':
       return fireMister(state, p, input, dt);
+    case 'blower':
+      return fireBlower(state, p, input, dt);
     default:
       return fireCan(state, p, input, dt);
   }
@@ -44,6 +46,9 @@ export function castUlt(state: GameState, p: Player, input: PlayerInput) {
       break;
     case 'mister':
       fogUlt(state, p, input);
+      break;
+    case 'blower':
+      cageUlt(state, p, input);
       break;
     default:
       bloomUlt(state, p);
@@ -419,29 +424,44 @@ function withinAngle(dx: number, dy: number, r: number, angle: number, halfAngle
   return dx * Math.cos(angle) + dy * Math.sin(angle) >= d * Math.cos(widened);
 }
 
-/** 寬扇形的水霧：每一格直接以扇形範圍淨化，並對扇形裡每隻怪物、巢穴造成低傷害。 */
-function fireMister(state: GameState, p: Player, input: PlayerInput, dt: number): boolean {
-  const f = MISTER.fire;
-  const cost = f.waterPerSec * dt;
-  if (p.water < cost) return false;
+/** (x, y) 這個半徑 r 的圓，身體有沒有碰到玩家朝 aim 噴出的扇形。 */
+function inCone(p: Player, aim: number, cone: ConeParams, x: number, y: number, r: number): boolean {
+  const dx = x - p.x;
+  const dy = y - p.y;
+  return Math.hypot(dx, dy) <= cone.range + r && withinAngle(dx, dy, r, aim, cone.halfAngle);
+}
+
+interface ConeParams {
+  range: number;
+  halfAngle: number;
+  dps: number;
+  waterPerSec: number;
+}
+
+/**
+ * 扇形武器噴一格（霧化噴頭、吹葉機共用）：以扇形範圍淨化，對身體碰到扇形的怪物與巢穴造成低傷害。
+ * 回傳這一格打到的怪物（已排除被打死的）；沒水就噴不出來，回傳 null。
+ */
+function fireCone(state: GameState, p: Player, aim: number, dt: number, cone: ConeParams) {
+  const cost = cone.waterPerSec * dt;
+  if (p.water < cost) return null;
   p.water -= cost;
-  purifySector(state, p.id, p.x, p.y, f.range, input.aim, f.halfAngle);
+  purifySector(state, p.id, p.x, p.y, cone.range, aim, cone.halfAngle);
   const hitFx = state.tick % 6 === 0;
-  for (const e of [...state.enemies]) {
-    const dx = e.x - p.x;
-    const dy = e.y - p.y;
-    const r = enemyRadius(e);
-    if (Math.hypot(dx, dy) > f.range + r || !withinAngle(dx, dy, r, input.aim, f.halfAngle)) continue;
+  const hit = state.enemies.filter((e) => inCone(p, aim, cone, e.x, e.y, enemyRadius(e)));
+  for (const e of hit) {
     if (hitFx) state.events.push({ type: 'enemyHit', x: e.x, y: e.y });
-    damageEnemy(state, e, f.dps * dt, p.id);
+    damageEnemy(state, e, cone.dps * dt, p.id);
   }
   for (const n of state.nests) {
-    const dx = n.x - p.x;
-    const dy = n.y - p.y;
-    if (!n.alive || Math.hypot(dx, dy) > f.range + CONFIG.nestRadius || !withinAngle(dx, dy, CONFIG.nestRadius, input.aim, f.halfAngle)) continue;
-    damageNest(state, n, f.dps * dt, p.id);
+    if (n.alive && inCone(p, aim, cone, n.x, n.y, CONFIG.nestRadius)) damageNest(state, n, cone.dps * dt, p.id);
   }
-  return true;
+  return hit.filter((e) => e.hp > 0);
+}
+
+/** 寬扇形的水霧。 */
+function fireMister(state: GameState, p: Player, input: PlayerInput, dt: number): boolean {
+  return fireCone(state, p, input.aim, dt, MISTER.fire) !== null;
 }
 
 /** 晨霧：在指向位置放一塊霧（場地效果）。 */
@@ -464,6 +484,47 @@ function updateFog(state: GameState, z: Zone) {
     const d = Math.max(0, z.r - u.dropRadius) * Math.sqrt(randRange(state, 0, 1)); // 整個淨化圓都落在霧裡
     purifyBy(state, z.owner, z.x + Math.cos(a) * d, z.y + Math.sin(a) * d, u.dropRadius, true);
   }
+}
+
+// ── 吹葉機 ──
+
+const BLOWER = WEAPONS.blower;
+
+/** 錐形強風：淨化與低傷害，把錐形裡的怪物往外推，吹散錐形裡的孢子。對巢穴沒有推力。 */
+function fireBlower(state: GameState, p: Player, input: PlayerInput, dt: number): boolean {
+  const f = BLOWER.fire;
+  const hit = fireCone(state, p, input.aim, dt, f);
+  if (!hit) return false;
+  for (const e of hit) {
+    if (e.rootLeft > 0) continue; // 被藤蔓定住的推不動
+    const dx = e.x - p.x;
+    const dy = e.y - p.y;
+    const d = Math.hypot(dx, dy);
+    const [ux, uy] = d > 0.01 ? [dx / d, dy / d] : [Math.cos(input.aim), Math.sin(input.aim)];
+    e.vx += ux * f.push * dt;
+    e.vy += uy * f.push * dt;
+  }
+  state.spores = state.spores.filter((sp) => {
+    if (!inCone(p, input.aim, f, sp.x, sp.y, 0)) return true;
+    state.events.push({ type: 'sporeBlown', x: sp.x, y: sp.y });
+    return false;
+  });
+  return true;
+}
+
+/** 藤蔓牢籠：指向位置範圍內的怪物定身並易傷，範圍內的巢穴這段時間不生怪。 */
+function cageUlt(state: GameState, p: Player, input: PlayerInput) {
+  const u = BLOWER.ult;
+  const c = aimPoint(p, input.aim, input.aimDist, 0, BLOWER.castRange);
+  for (const e of state.enemies) {
+    if (Math.hypot(e.x - c.x, e.y - c.y) > u.radius + enemyRadius(e)) continue;
+    applyRoot(e, u.duration);
+    applyVuln(e, u.duration);
+  }
+  for (const n of state.nests) {
+    if (n.alive && Math.hypot(n.x - c.x, n.y - c.y) <= u.radius + CONFIG.nestRadius) n.noSpawnLeft = Math.max(n.noSpawnLeft, u.duration);
+  }
+  state.events.push({ type: 'vines', x: c.x, y: c.y, r: u.radius });
 }
 
 // ── 水球投擲器 ──
@@ -631,6 +692,8 @@ export function minWaterToFire(weapon: WeaponId): number {
       return WEAPONS.seeder.fire.waterPerSec / CONFIG.tickRate;
     case 'mister':
       return WEAPONS.mister.fire.waterPerSec / CONFIG.tickRate;
+    case 'blower':
+      return WEAPONS.blower.fire.waterPerSec / CONFIG.tickRate;
     default:
       return CONFIG.waterPerDroplet;
   }

@@ -69,6 +69,8 @@ export interface Enemy {
   detourAngle: number;
   slow: number; // 減速的幅度 0..1（0.5 = 走路速度剩一半）；0 = 沒有減速
   slowLeft: number; // 減速剩餘秒數
+  rootLeft: number; // 定身剩餘秒數：期間不移動、不攻擊、不會被推動
+  vulnLeft: number; // 易傷剩餘秒數：期間受到的傷害增加
 }
 
 export interface Nest {
@@ -81,6 +83,7 @@ export interface Nest {
   spawnTimer: number;
   spawnIndex: number;
   spreadAcc: number;
+  noSpawnLeft: number; // 禁止生怪剩餘秒數（藤蔓牢籠）：期間不生怪，照常蔓延
 }
 
 /**
@@ -148,6 +151,8 @@ export type GameEvent =
   | { type: 'enemyHit'; x: number; y: number }
   | { type: 'sporeLand'; x: number; y: number }
   | { type: 'sporeShot'; x: number; y: number }
+  | { type: 'sporeBlown'; x: number; y: number } // 孢子被吹葉機吹散
+  | { type: 'vines'; x: number; y: number; r: number } // 藤蔓牢籠的落點
   | { type: 'enemySpawn'; x: number; y: number }
   | { type: 'shot'; by: string; weapon: WeaponId; x: number; y: number; a: number }
   | { type: 'splash'; x: number; y: number; r: number }

@@ -63,6 +63,18 @@ export function applySlow(e: Enemy, amount: number, duration: number) {
   e.slowLeft = Math.max(e.slowLeft, duration);
 }
 
+/** 定身。同類不疊加：時間取剩餘時間和新時間中較長的那個。 */
+export function applyRoot(e: Enemy, duration: number) {
+  e.rootLeft = Math.max(e.rootLeft, duration);
+  e.vx = 0;
+  e.vy = 0;
+}
+
+/** 易傷。同類不疊加：時間取較長的那個。 */
+export function applyVuln(e: Enemy, duration: number) {
+  e.vulnLeft = Math.max(e.vulnLeft, duration);
+}
+
 /** (x, y) 在不在任何一塊晨霧裡。 */
 export function inFog(state: GameState, x: number, y: number): boolean {
   return state.zones.some((z) => z.kind === 'fog' && (x - z.x) ** 2 + (y - z.y) ** 2 <= z.r * z.r);
@@ -91,7 +103,7 @@ export function damageNest(state: GameState, n: Nest, amount: number, byId: stri
 
 export function damageEnemy(state: GameState, e: Enemy, amount: number, byId: string) {
   if (e.hp <= 0) return;
-  e.hp -= amount;
+  e.hp -= e.vulnLeft > 0 ? amount * WEAPONS.blower.ult.vulnMul : amount;
   if (e.hp > 0) return;
   state.enemies = state.enemies.filter((x) => x !== e);
   const by = playerById(state, byId);

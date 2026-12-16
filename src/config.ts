@@ -314,6 +314,18 @@ export const WEAPONS = {
     speedMul: 1,
     castRange: 420,
     ultArea: 220,
+    fire: {
+      range: 150,
+      halfAngle: (28 * Math.PI) / 180, // 錐形左右各約 28°
+      dps: 8, // 錐形內每隻怪物、巢穴每秒受到的傷害（很低）
+      push: 1300, // 把怪物往外推的加速度（像素/秒²）；擊退每秒衰減，穩定時約推到 push / 6 的速度
+      waterPerSec: 12,
+    },
+    ult: {
+      radius: 220,
+      duration: 5, // 定身、易傷、禁止生怪都是 5 秒
+      vulnMul: 1.5, // 易傷期間受到的傷害倍率
+    },
   },
 } as const satisfies Record<WeaponId, WeaponInfo>;
 

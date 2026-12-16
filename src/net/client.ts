@@ -155,6 +155,7 @@ export class ClientSession implements GameSession {
       if (local) {
         local.hp = n.hp;
         local.alive = n.alive;
+        local.noSpawnLeft = n.ns ?? 0;
       }
     }
 
@@ -264,8 +265,8 @@ export class ClientSession implements GameSession {
       ground: mirror.ground,
       selfId: this.selfId,
       players,
-      enemies: (latest?.enemies ?? []).map((e) => ({ id: e.id, kind: e.k, hp: e.hp, slow: e.sl ?? 0, ...lerp('e', e.id, e.x, e.y) })),
-      nests: mirror.nests.map((n) => ({ id: n.id, x: n.x, y: n.y, hp: n.hp, maxHp: n.maxHp, alive: n.alive })),
+      enemies: (latest?.enemies ?? []).map((e) => ({ id: e.id, kind: e.k, hp: e.hp, slow: e.sl ?? 0, rooted: e.ro === 1, vulnerable: e.vu === 1, ...lerp('e', e.id, e.x, e.y) })),
+      nests: mirror.nests.map((n) => ({ id: n.id, x: n.x, y: n.y, hp: n.hp, maxHp: n.maxHp, alive: n.alive, noSpawn: n.alive && n.noSpawnLeft > 0 })),
       spores: (latest?.spores ?? []).map((s) => ({ id: s.id, ...lerp('s', s.id, s.x, s.y) })),
       balloons: (latest?.balloons ?? []).map((b) => ({ id: b.id, progress: b.p, falling: b.f === 1, ...lerp('b', b.id, b.x, b.y) })),
       zones: (latest?.zones ?? []).map((z) => ({ id: z.id, kind: z.k, x: z.x, y: z.y, r: z.r, left: z.l })),

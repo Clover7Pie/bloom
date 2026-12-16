@@ -104,12 +104,15 @@ export interface EnemySnap {
   y: number;
   hp: number;
   sl: number; // 減速幅度 0..1，0 = 沒有減速
+  ro: 0 | 1; // 定身中
+  vu: 0 | 1; // 易傷中
 }
 
 export interface NestSnap {
   id: number;
   hp: number;
   alive: boolean;
+  ns: number; // 禁止生怪剩餘秒數
 }
 
 export interface SporeSnap {

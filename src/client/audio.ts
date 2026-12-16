@@ -76,6 +76,7 @@ const SPRAY_LOOPS: Partial<Record<WeaponId, { freq: number; q: number; gain: num
   hose: { freq: 1300, q: 0.6, gain: 0.12 }, // 水柱比較低沉
   seeder: { freq: 5200, q: 1.8, gain: 0.04 }, // 種子的沙沙聲：又細又輕
   mister: { freq: 7500, q: 0.35, gain: 0.08 }, // 霧化的嘶嘶聲：高頻、頻寬很寬
+  blower: { freq: 700, q: 0.45, gain: 0.13 }, // 吹葉機的風聲：低沉的轟轟聲
 };
 
 export class AudioEngine {
@@ -352,6 +353,19 @@ export class AudioEngine {
           if (v > 0) this.noiseHit(t, 0.15, 0.12 * v, 'lowpass', 600, this.sfxBus);
           break;
         }
+        case 'sporeBlown': {
+          const v = near(e.x, e.y);
+          if (v > 0 && hits++ < 4) this.noiseHit(t, 0.18, 0.14 * v, 'bandpass', 1600, this.sfxBus, 1.2, 400);
+          break;
+        }
+        case 'vines': {
+          // 藤蔓從地面竄出、勒緊：低沉的嘎吱聲
+          const v = Math.max(0.3, near(e.x, e.y));
+          this.tone(70, t, 0.7, 'sawtooth', 0.12 * v, this.sfxBus, 0.02, 45);
+          this.noiseHit(t, 0.5, 0.15 * v, 'lowpass', 500, this.sfxBus, 2, 150);
+          [0, 0.12, 0.22].forEach((d) => this.tone(140 + d * 300, t + d, 0.12, 'square', 0.05 * v, this.sfxBus, 0.005, 90));
+          break;
+        }
         case 'sporeLand': {
           const v = near(e.x, e.y);
           if (v > 0) this.tone(160, t, 0.2, 'sine', 0.2 * v, this.sfxBus, 0.003, 70);
@@ -377,6 +391,11 @@ export class AudioEngine {
         this.noiseHit(t, 1.0, 0.32 * v, 'bandpass', 250, this.sfxBus, 0.9, 3200);
         this.tone(110, t, 0.8, 'sine', 0.25 * v, this.sfxBus, 0.01, 60);
         [60, 64, 67, 72, 76].forEach((m, i) => this.tone(midiHz(m), t + i * 0.05, 0.5, 'triangle', 0.1 * v, this.sfxBus));
+        break;
+      case 'blower':
+        // 施放：一陣往上捲的風
+        this.noiseHit(t, 0.5, 0.2 * v, 'bandpass', 400, this.sfxBus, 0.8, 1800);
+        [55, 62, 67].forEach((m, i) => this.tone(midiHz(m), t + 0.1 + i * 0.08, 0.5, 'triangle', 0.09 * v, this.sfxBus));
         break;
       case 'mister':
         // 晨霧：慢慢湧起的霧聲＋往下飄的風鈴

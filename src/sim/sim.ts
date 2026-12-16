@@ -69,6 +69,7 @@ export function createGame({ players, seed, map = MAIN_MAP }: CreateGameOptions)
       spawnTimer: CONFIG.nestSpawnFirstDelay,
       spawnIndex: 0,
       spreadAcc: 0,
+      noSpawnLeft: 0,
     });
   }
   return state;
@@ -135,6 +136,8 @@ export function addEnemy(state: GameState, kind: EnemyKind, x: number, y: number
     detourAngle: 0,
     slow: 0,
     slowLeft: 0,
+    rootLeft: 0,
+    vulnLeft: 0,
   };
   state.enemies.push(e);
   return e;
@@ -183,6 +186,18 @@ function findPurifiedCell(state: GameState, x: number, y: number, range: number,
 
 function updateEnemy(state: GameState, e: Enemy, dt: number) {
   const r = enemyRadius(e);
+  e.vulnLeft = Math.max(0, e.vulnLeft - dt);
+  if (e.slowLeft > 0) {
+    e.slowLeft = Math.max(0, e.slowLeft - dt);
+    if (e.slowLeft === 0) e.slow = 0;
+  }
+  if (e.rootLeft > 0) {
+    // 定身：不移動、不攻擊，也不會被推動
+    e.rootLeft = Math.max(0, e.rootLeft - dt);
+    e.vx = 0;
+    e.vy = 0;
+    return;
+  }
   // 擊退
   e.x += e.vx * dt;
   e.y += e.vy * dt;
@@ -190,10 +205,6 @@ function updateEnemy(state: GameState, e: Enemy, dt: number) {
   e.vx *= decay;
   e.vy *= decay;
   e.attackCd -= dt;
-  if (e.slowLeft > 0) {
-    e.slowLeft = Math.max(0, e.slowLeft - dt);
-    if (e.slowLeft === 0) e.slow = 0;
-  }
 
   if (e.kind === 'bug') {
     const target = nearestVisible(state, e.x, e.y, CONFIG.bugAggroRange);
@@ -326,7 +337,8 @@ function updateNest(state: GameState, n: Nest, dt: number) {
   }
 
   n.spawnTimer -= dt;
-  if (n.spawnTimer <= 0) {
+  if (n.noSpawnLeft > 0) n.noSpawnLeft = Math.max(0, n.noSpawnLeft - dt);
+  else if (n.spawnTimer <= 0) {
     const mine = state.enemies.filter((e) => e.nestId === n.id).length;
     if (mine < state.difficulty.spawnCap) {
       const pattern = CONFIG.nestSpawnPattern;
