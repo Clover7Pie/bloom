@@ -17,6 +17,8 @@ export function fireWeapon(state: GameState, p: Player, input: PlayerInput, dt: 
       if (p.water < minWaterToFire(p.weapon)) return false;
       p.beamAim = nextBeamAim(p.weapon, p.beamAim, input.aim, true);
       return fireBeam(state, p, p.beamAim, dt, HOSE.fire);
+    case 'seeder':
+      return fireSeeder(state, p, dt);
     default:
       return fireCan(state, p, input, dt);
   }
@@ -34,6 +36,9 @@ export function castUlt(state: GameState, p: Player, input: PlayerInput) {
       break;
     case 'jet':
       p.buff = { kind: 'torrent', left: JET.ult.duration };
+      break;
+    case 'seeder':
+      p.buff = { kind: 'sprint', left: SEEDER.ult.duration, rams: [] };
       break;
     default:
       bloomUlt(state, p);
@@ -327,6 +332,73 @@ function updateJet(state: GameState, b: Projectile, dt: number): boolean {
   return true;
 }
 
+// ── 播種推車 ──
+
+const SEEDER = WEAPONS.seeder;
+
+/** 在腳邊撒種：淨化腳邊一圈，對圈內的怪物造成微弱的持續傷害。疾走期間的淨化不集氣。 */
+function fireSeeder(state: GameState, p: Player, dt: number): boolean {
+  const f = SEEDER.fire;
+  const cost = f.waterPerSec * dt;
+  if (p.water < cost) return false;
+  p.water -= cost;
+  purifyBy(state, p.id, p.x, p.y, f.radius, p.buff?.kind === 'sprint');
+  for (const e of [...state.enemies]) {
+    if (Math.hypot(e.x - p.x, e.y - p.y) > f.radius + enemyRadius(e)) continue;
+    damageEnemy(state, e, f.dps * dt, p.id);
+  }
+  return true;
+}
+
+/**
+ * 自身強化每一格的效果（移動之後呼叫，潛入時也照常）。
+ * 花海疾走：腳下一大圈淨化（不集氣），撞到的怪物往側面撞飛並受傷。
+ */
+export function updateBuff(state: GameState, p: Player, input: PlayerInput, dt: number) {
+  const b = p.buff;
+  if (b?.kind !== 'sprint') return;
+  const u = SEEDER.ult;
+  purifyBy(state, p.id, p.x, p.y, u.radius, true);
+  const rams = (b.rams ??= []);
+  for (const r of rams) r.cd -= dt;
+  b.rams = rams.filter((r) => r.cd > 0);
+  const len = Math.hypot(input.mx, input.my);
+  for (const e of [...state.enemies]) {
+    const dx = e.x - p.x;
+    const dy = e.y - p.y;
+    const d = Math.hypot(dx, dy);
+    if (d > CONFIG.playerRadius + enemyRadius(e) + 4 || b.rams.some((r) => r.id === e.id)) continue;
+    b.rams.push({ id: e.id, cd: u.ramCooldown });
+    const [px, py] = ramDirection(dx, dy, len > 0 ? input.mx / len : 0, len > 0 ? input.my / len : 0);
+    e.vx += px * u.ramPush;
+    e.vy += py * u.ramPush;
+    state.events.push({ type: 'enemyHit', x: e.x, y: e.y });
+    damageEnemy(state, e, u.ramDamage, p.id);
+  }
+}
+
+/** 撞飛的方向：往怪物所在的那一側推開，再帶一點前進方向，像犁一樣把路清開。(fx, fy) = 前進方向，(0, 0) = 沒在走。 */
+function ramDirection(dx: number, dy: number, fx: number, fy: number): [number, number] {
+  const d = Math.hypot(dx, dy);
+  if (fx === 0 && fy === 0) return d > 0.01 ? [dx / d, dy / d] : [1, 0];
+  const along = dx * fx + dy * fy;
+  let sx = dx - along * fx;
+  let sy = dy - along * fy;
+  const s = Math.hypot(sx, sy);
+  if (s < 0.01) {
+    // 正前方：固定往左手邊推
+    sx = fy;
+    sy = -fx;
+  } else {
+    sx /= s;
+    sy /= s;
+  }
+  const x = sx + fx * 0.5;
+  const y = sy + fy * 0.5;
+  const n = Math.hypot(x, y);
+  return [x / n, y / n];
+}
+
 // ── 水球投擲器 ──
 
 const BALLOON = WEAPONS.balloon;
@@ -487,6 +559,8 @@ export function minWaterToFire(weapon: WeaponId): number {
       return WEAPONS.hose.fire.waterPerSec / CONFIG.tickRate;
     case 'jet':
       return WEAPONS.jet.fire.water;
+    case 'seeder':
+      return WEAPONS.seeder.fire.waterPerSec / CONFIG.tickRate;
     default:
       return CONFIG.waterPerDroplet;
   }
@@ -494,9 +568,4 @@ export function minWaterToFire(weapon: WeaponId): number {
 
 export function waterMaxOf(p: Pick<Player, 'weapon'>): number {
   return WEAPONS[p.weapon].waterMax;
-}
-
-/** 玩家目前的移速倍率（房主模擬與客戶端預測共用）。 */
-export function speedMulOf(p: Pick<Player, 'weapon'>): number {
-  return WEAPONS[p.weapon].speedMul;
 }

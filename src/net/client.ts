@@ -1,10 +1,10 @@
 // 客戶端會話：送輸入給房主、接收快照；自己的角色用預測，其他角色用內插。
 import { CONFIG, type WeaponId } from '../config';
 import type { Ground } from '../sim/ground';
-import { movePlayer, type Circle, type Mover } from '../sim/movement';
+import { advanceBuff, movePlayer, speedMulOf, type Circle, type Mover } from '../sim/movement';
 import { createGame } from '../sim/sim';
-import { minWaterToFire, nextBeamAim, speedMulOf } from '../sim/weapons';
-import type { GameEvent, GameState, MatchResult, PlayerInput, PlayerSlot } from '../sim/types';
+import { minWaterToFire, nextBeamAim } from '../sim/weapons';
+import type { Buff, GameEvent, GameState, MatchResult, PlayerInput, PlayerSlot } from '../sim/types';
 import { applyCellDiff, type HostMsg, type Snapshot } from './protocol';
 import type { Link } from './transport';
 import type { CloseReason, GameSession, SessionPhase, View, ViewPlayer } from './view';
@@ -35,6 +35,8 @@ export class ClientSession implements GameSession {
   private seq = 0;
   private pending: PlayerInput[] = [];
   private pred: Mover = { x: 0, y: 0, submerged: false, downed: false };
+  /** 自己的自身強化：只從快照得知（不預測強化的開始），重播與預測時照房主的規則倒數。 */
+  private predBuff: Pick<Buff, 'kind' | 'left'> | null = null;
   private lastInput: PlayerInput | null = null;
   private beamAim = 0; // 自己的水柱角度：本地照房主同樣的規則算，不必等快照
   private smoothX = 0;
@@ -76,10 +78,12 @@ export class ClientSession implements GameSession {
     return this.buffer.at(-1)?.snap.players.find((p) => p.id === this.selfId)?.water ?? Infinity;
   }
 
-  /** 自己目前的移速倍率（預測移動用）。 */
-  private speedMul(): number {
-    const self = this.mirror?.players.find((p) => p.id === this.selfId);
-    return self ? speedMulOf(self) : 1;
+  /** 照房主的順序預測自己移動一格：先倒數強化，再用武器 × 強化的移速倍率移動。 */
+  private predictMove(input: PlayerInput, solids: Circle[]) {
+    const mirror = this.mirror!;
+    if (!this.pred.downed) this.predBuff = advanceBuff(this.predBuff, 1 / CONFIG.tickRate);
+    const mul = speedMulOf({ weapon: this.selfWeapon(), buff: this.predBuff });
+    movePlayer(this.pred, input, mirror.ground, mirror.map, solids, 1 / CONFIG.tickRate, mul);
   }
 
   get ground(): Ground | null {
@@ -133,6 +137,7 @@ export class ClientSession implements GameSession {
     this.result = null;
     const self = this.mirror.players.find((p) => p.id === this.selfId);
     this.pred = { x: self?.x ?? 0, y: self?.y ?? 0, submerged: false, downed: false };
+    this.predBuff = null;
     this.smoothX = this.smoothY = 0;
     this.phase = 'playing';
     this.onChange?.();
@@ -174,11 +179,12 @@ export class ClientSession implements GameSession {
     const beforeY = this.pred.y;
     this.pending = this.pending.filter((i) => i.seq > me.seq);
     this.pred = { x: me.x, y: me.y, submerged: me.sub, downed: me.down };
+    // 剩餘時間對齊到整格，倒數時才會和房主在同一格結束
+    this.predBuff = me.bf && !me.down ? { kind: me.bf, left: Math.round(me.bl * CONFIG.tickRate) / CONFIG.tickRate } : null;
     this.beamAim = me.ba;
     const solids = this.solids();
-    const mul = this.speedMul();
     for (const input of this.pending) {
-      movePlayer(this.pred, input, this.mirror.ground, this.mirror.map, solids, 1 / CONFIG.tickRate, mul);
+      this.predictMove(input, solids);
       this.stepBeam(input, me.water);
     }
     // 把修正量記成視覺偏移，之後慢慢歸零，避免角色瞬移
@@ -194,7 +200,7 @@ export class ClientSession implements GameSession {
     this.link.send({ t: 'input', i });
     this.pending.push(i);
     this.stepBeam(i, this.knownWater());
-    movePlayer(this.pred, i, this.mirror.ground, this.mirror.map, this.solids(), 1 / CONFIG.tickRate, this.speedMul());
+    this.predictMove(i, this.solids());
   }
 
   view(nowMs: number): View | null {

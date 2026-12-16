@@ -205,7 +205,7 @@ export class HostSession implements GameSession {
         spr: p.spraying,
         down: p.downed,
         bf: p.buff?.kind ?? null,
-        bl: round1(p.buff?.left ?? 0),
+        bl: Math.round((p.buff?.left ?? 0) * 1000) / 1000, // 客戶端靠它算出強化在哪一格結束，精度要小於一格
         rt: round1(p.respawnTimer),
         seq: p.lastSeq,
       })),

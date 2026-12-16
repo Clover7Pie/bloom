@@ -225,6 +225,58 @@ describe('自身強化的同步', () => {
   });
 });
 
+describe('花海疾走的預測', () => {
+  function sprintSetup() {
+    const { net, host, clients } = setup(['小明']);
+    clients[0].pickWeapon('seeder');
+    net.flush();
+    host.start();
+    net.flush();
+    const c = clients[0];
+    const hostClient = () => host.game!.players.find((p) => p.id === c.selfId)!;
+    // 校正量會先變成視覺偏移再慢慢歸零；每次取位置都讓時間往前走很久，取歸零後的位置
+    let now = 0;
+    const selfX = () => c.view((now += 60_000))!.players.find((p) => p.id === c.selfId)!.x;
+    selfX(); // 第一次取畫面只記下時間，之後才會讓偏移歸零
+    return { net, host, c, hostClient, selfX };
+  }
+
+  it('有延遲時，強化由房主施放；客戶端從快照得知後校正，位置和房主一致', () => {
+    const { net, host, c, hostClient, selfX } = sprintSetup();
+    hostClient().ult = 1;
+    c.tick(move({ mx: 1, ult: true }));
+    for (let i = 0; i < 6; i++) c.tick(move({ mx: 1 })); // 輸入還沒送到房主
+    net.flush();
+    for (let i = 0; i < 2; i++) host.tick(IDLE_INPUT); // 房主施放強化，快照帶回強化狀態
+    net.flush();
+    expect(hostClient().buff?.kind).toBe('sprint');
+    const predicted = selfX(); // 用快照的強化狀態重播剩下的輸入
+    for (let i = 0; i < 5; i++) host.tick(IDLE_INPUT);
+    net.flush();
+    expect(predicted).toBeCloseTo(hostClient().x, 3);
+    expect(selfX()).toBeCloseTo(hostClient().x, 3);
+  });
+
+  it('強化在重播途中結束時，客戶端預測和房主一致', () => {
+    const { net, host, c, hostClient, selfX } = sprintSetup();
+    hostClient().ult = 1;
+    tickAll(net, host, [c], [{ ult: true }]);
+    hostClient().buff!.left = 0.1; // 再 3 格就結束
+    for (let i = 0; i < 8; i++) c.tick(move({ mx: 1 }));
+    net.flush();
+    host.tick(IDLE_INPUT);
+    net.flush();
+    host.tick(IDLE_INPUT); // 確保有快照
+    net.flush();
+    const predicted = selfX();
+    for (let i = 0; i < 6; i++) host.tick(IDLE_INPUT);
+    net.flush();
+    expect(hostClient().buff).toBeNull();
+    expect(predicted).toBeCloseTo(hostClient().x, 3);
+    expect(selfX()).toBeCloseTo(hostClient().x, 3);
+  });
+});
+
 describe('對局同步', () => {
   it('房主開始後，所有客戶端進入對局，初始地面與房主一致', () => {
     const { net, host, clients } = setup(['小明']);

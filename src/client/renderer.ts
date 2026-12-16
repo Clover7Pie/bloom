@@ -31,7 +31,7 @@ interface Ring {
 }
 
 /** 用「噴壺水滴」粒子表現攻擊的武器（有自己外觀的武器不在這裡）。 */
-const SPRAY_VISUAL = (w: WeaponId) => w !== 'balloon' && w !== 'hose' && w !== 'jet';
+const SPRAY_VISUAL = (w: WeaponId) => w !== 'balloon' && w !== 'hose' && w !== 'jet' && w !== 'seeder';
 
 /** 洪流之類的長條特效。 */
 interface Band {
@@ -291,6 +291,12 @@ export class Renderer {
         this.shake = Math.max(this.shake, 8);
         break;
       }
+      case 'seeder':
+        // 花海疾走：一圈花瓣往外炸開
+        this.rings.push({ x, y, r0: 10, r1: WEAPONS.seeder.ult.radius, life: 0.5, max: 0.5, color: '#ffe27a', width: 10 });
+        this.burst(x, y, 36, 'petal', 240);
+        this.shake = Math.max(this.shake, 6);
+        break;
       case 'balloon':
         this.rings.push({ x, y, r0: 10, r1: 70, life: 0.4, max: 0.4, color: '#bfe9ff', width: 8 });
         this.burst(x, y, 16, 'puff', 90, '#d8ecf5');
@@ -668,6 +674,20 @@ export class Renderer {
       ctx.fillStyle = 'rgba(127,227,255,0.18)';
       ctx.fill();
     }
+    if (p.buff?.kind === 'sprint') {
+      // 花海疾走：腳下一圈旋轉的花瓣
+      ctx.fillStyle = 'rgba(255,226,122,0.22)';
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, r + 12, 0, Math.PI * 2);
+      ctx.fill();
+      for (let k = 0; k < 6; k++) {
+        const a = this.time * 5 + (k / 6) * Math.PI * 2;
+        ctx.fillStyle = FLOWER_COLORS[k % FLOWER_COLORS.length];
+        ctx.beginPath();
+        ctx.ellipse(p.x + Math.cos(a) * (r + 9), p.y + Math.sin(a) * (r + 9), 4, 2.2, a, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
     // 影子
     ctx.fillStyle = 'rgba(0,0,0,0.28)';
     ctx.beginPath();
@@ -745,6 +765,35 @@ export class Renderer {
     ctx.translate(p.x + Math.cos(p.aim) * (r - 2), p.y + Math.sin(p.aim) * (r - 2));
     ctx.rotate(p.aim);
     switch (p.weapon) {
+      case 'seeder': {
+        // 播種推車：木頭車斗裝滿種子，前面一個輪子
+        ctx.fillStyle = '#3b2a1a';
+        ctx.beginPath();
+        ctx.arc(16, 0, 5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#9c9c9c';
+        ctx.beginPath();
+        ctx.arc(16, 0, 2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#a8743a';
+        roundRect(ctx, -4, -8, 18, 16, 3);
+        ctx.fill();
+        ctx.strokeStyle = '#6e4a22';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+        ctx.fillStyle = '#e9c77b';
+        for (const [sx, sy] of [
+          [1, -3],
+          [6, 2],
+          [9, -4],
+          [3, 4],
+        ]) {
+          ctx.beginPath();
+          ctx.ellipse(sx, sy, 2, 1.3, sx, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        break;
+      }
       case 'jet': {
         // 高壓水槍：黃色槍身＋長長的灰色槍管
         ctx.fillStyle = '#f2c230';
@@ -1006,9 +1055,38 @@ export class Renderer {
     ctx.fillText(p.name, p.x, p.y + dy);
   }
 
+  /** 播種推車：撒在腳邊的種子；疾走時在身後留下一路花瓣。 */
+  private emitSeeds(p: ViewPlayer, dt: number) {
+    const sprint = p.buff?.kind === 'sprint' && !p.downed;
+    if (sprint && Math.random() < dt * 40) {
+      const a = Math.random() * Math.PI * 2;
+      const d = Math.random() * WEAPONS.seeder.ult.radius * 0.8;
+      this.particles.push({ x: p.x + Math.cos(a) * d, y: p.y + Math.sin(a) * d, vx: 0, vy: -20, life: 0.9, max: 0.9, size: 3 + Math.random() * 2, color: FLOWER_COLORS[Math.floor(Math.random() * FLOWER_COLORS.length)], kind: 'petal', spin: a });
+    }
+    if (!p.spraying || p.submerged || p.downed) {
+      this.sprayAcc.delete(p.id);
+      return;
+    }
+    const reach = WEAPONS.seeder.fire.radius;
+    let acc = (this.sprayAcc.get(p.id) ?? 0) + dt * 24;
+    while (acc >= 1) {
+      acc -= 1;
+      // 種子從車斗往外撒，被阻力拉住，剛好落在腳邊那一圈裡（speck 的阻力是 4，飛行距離 ≈ 速度 / 4）
+      const a = Math.random() * Math.PI * 2;
+      const v = reach * 4 * (0.25 + Math.random() * 0.75);
+      const seed = Math.random() < 0.75;
+      this.particles.push({ x: p.x, y: p.y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: 0.45, max: 0.45, size: seed ? 2 : 2.5, color: seed ? '#e9c77b' : PALETTE.grassLight, kind: 'speck' });
+    }
+    this.sprayAcc.set(p.id, acc);
+  }
+
   /** 純視覺的噴灑水滴（真正的淨化由房主模擬）。 */
   private emitSpray(players: ViewPlayer[], dt: number) {
     for (const p of players) {
+      if (p.weapon === 'seeder') {
+        this.emitSeeds(p, dt);
+        continue;
+      }
       if (!p.spraying || p.submerged || p.downed || !SPRAY_VISUAL(p.weapon)) {
         this.sprayAcc.delete(p.id);
         continue;

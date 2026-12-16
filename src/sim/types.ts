@@ -104,12 +104,13 @@ export interface Projectile {
   burst?: number; // 高壓水彈：命中處爆出的淨化半徑（大絕強化期間），0 = 沒有
 }
 
-/** 自身強化：跟著玩家走，時間到或倒地就結束。 */
-export type BuffKind = 'torrent';
+/** 自身強化：跟著玩家走，時間到或倒地就結束。torrent = 激流穿透，sprint = 花海疾走。 */
+export type BuffKind = 'torrent' | 'sprint';
 
 export interface Buff {
   kind: BuffKind;
   left: number; // 剩餘秒數
+  rams?: { id: number; cd: number }[]; // 花海疾走：剛撞過的怪物與再撞的冷卻
 }
 
 /** 場地效果：放在地上、持續一段時間的東西。擁有者倒地或離開後照常進行到結束。 */

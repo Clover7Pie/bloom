@@ -2,9 +2,9 @@ import { CONFIG, difficultyFor, WEAPONS } from '../config';
 import { enemyRadius, hurtPlayer, nestSolids } from './combat';
 import { Ground, PURIFIED, WITHERED } from './ground';
 import { MAIN_MAP, type MapDef } from './map';
-import { movePlayer, resolveCircle } from './movement';
+import { advanceBuff, movePlayer, resolveCircle, speedMulOf } from './movement';
 import { randRange } from './rng';
-import { castUlt, fireWeapon, speedMulOf, updateProjectiles, updateZones, waterMaxOf } from './weapons';
+import { castUlt, fireWeapon, updateBuff, updateProjectiles, updateZones, waterMaxOf } from './weapons';
 import {
   IDLE_INPUT,
   type Enemy,
@@ -364,15 +364,13 @@ function updatePlayer(state: GameState, p: Player, input: PlayerInput, dt: numbe
     return;
   }
 
-  if (p.buff) {
-    p.buff.left -= dt;
-    if (p.buff.left <= 1e-9) p.buff = null;
-  }
+  p.buff = advanceBuff(p.buff, dt);
   p.sinceHurt += dt;
   if (p.sinceHurt >= CONFIG.regenDelay) p.hp = Math.min(CONFIG.maxHp, p.hp + CONFIG.regenPerSec * dt);
 
   movePlayer(p, input, state.ground, state.map, nestSolids(state), dt, speedMulOf(p));
   if (input.ult && p.ult >= 1) castUlt(state, p, input);
+  updateBuff(state, p, input, dt);
 
   const waterMax = waterMaxOf(p);
   if (p.submerged) {

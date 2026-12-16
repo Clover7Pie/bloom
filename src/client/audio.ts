@@ -70,6 +70,13 @@ export function hasSprayLoop(weapon: WeaponId): boolean {
   return weapon !== 'balloon' && weapon !== 'jet';
 }
 
+/** 持續水聲的濾波參數：中心頻率、Q 值、音量。 */
+const SPRAY_LOOPS: Partial<Record<WeaponId, { freq: number; q: number; gain: number }>> = {
+  can: { freq: 2600, q: 0.6, gain: 0.09 },
+  hose: { freq: 1300, q: 0.6, gain: 0.12 }, // 水柱比較低沉
+  seeder: { freq: 5200, q: 1.8, gain: 0.04 }, // 種子的沙沙聲：又細又輕
+};
+
 export class AudioEngine {
   private ctx: AudioContext | null = null;
   private master!: GainNode;
@@ -243,8 +250,20 @@ export class AudioEngine {
       src.connect(f).connect(this.sprayGain).connect(this.sfxBus);
       src.start();
     }
-    this.sprayFilter?.frequency.setTargetAtTime(weapon === 'hose' ? 1300 : 2600, ctx.currentTime, 0.05);
-    this.sprayGain.gain.setTargetAtTime(on ? (weapon === 'hose' ? 0.12 : 0.09) : 0, ctx.currentTime, 0.03);
+    const loop = SPRAY_LOOPS[weapon] ?? SPRAY_LOOPS.can!;
+    this.sprayFilter?.frequency.setTargetAtTime(loop.freq, ctx.currentTime, 0.05);
+    this.sprayFilter?.Q.setTargetAtTime(loop.q, ctx.currentTime, 0.05);
+    this.sprayGain.gain.setTargetAtTime(on ? loop.gain : 0, ctx.currentTime, 0.03);
+    if (on && weapon === 'seeder') this.seedPatter(ctx.currentTime);
+  }
+
+  private nextPatter = 0;
+
+  /** 撒種：沙沙聲之外，再隨機點幾下種子落地的細碎聲。 */
+  private seedPatter(t: number) {
+    if (t < this.nextPatter) return;
+    this.nextPatter = t + 0.05 + Math.random() * 0.07;
+    this.noiseHit(t, 0.03, 0.05, 'highpass', 4500 + Math.random() * 2500, this.sfxBus);
   }
 
   submerge() {
@@ -357,6 +376,12 @@ export class AudioEngine {
         this.noiseHit(t, 1.0, 0.32 * v, 'bandpass', 250, this.sfxBus, 0.9, 3200);
         this.tone(110, t, 0.8, 'sine', 0.25 * v, this.sfxBus, 0.01, 60);
         [60, 64, 67, 72, 76].forEach((m, i) => this.tone(midiHz(m), t + i * 0.05, 0.5, 'triangle', 0.1 * v, this.sfxBus));
+        break;
+      case 'seeder':
+        // 起跑：往上掃的風聲＋輕快的上行琶音
+        this.noiseHit(t, 0.6, 0.22 * v, 'bandpass', 500, this.sfxBus, 1.2, 4500);
+        this.tone(180, t, 0.35, 'triangle', 0.15 * v, this.sfxBus, 0.01, 520);
+        [67, 71, 74, 79, 83, 86].forEach((m, i) => this.tone(midiHz(m), t + 0.08 + i * 0.045, 0.28, 'triangle', 0.1 * v, this.sfxBus));
         break;
       case 'balloon':
         // 遠方雷聲＋往下掉的音

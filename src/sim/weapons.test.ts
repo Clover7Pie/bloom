@@ -38,7 +38,7 @@ function throughput(weapon: WeaponId): number {
 }
 
 /** 已經實作完成的武器；吞吐量要在噴壺的 ±25% 內。 */
-const DONE: WeaponId[] = ['can', 'balloon', 'hose', 'jet'];
+const DONE: WeaponId[] = ['can', 'balloon', 'hose', 'jet', 'seeder'];
 
 describe('選武器', () => {
   it('開局時每個玩家拿到自己選的武器，起始水量等於該武器的水量上限', () => {
@@ -502,6 +502,140 @@ describe('大絕：激流穿透', () => {
     p.hp = 1;
     addEnemy(s, 'bug', p.x + 20, p.y);
     run(s, 3);
+    expect(p.downed).toBe(true);
+    expect(p.buff).toBeNull();
+  });
+});
+
+describe('播種推車', () => {
+  const S = WEAPONS.seeder;
+
+  it('不按左鍵就不淨化，走過的路照樣是枯土', () => {
+    const s = openGame('seeder');
+    placeAt(s, 600, 400);
+    const before = s.ground.purifiedCount;
+    run(s, DT_TICKS(1), { a: input({ mx: 1 }) });
+    expect(s.ground.purifiedCount).toBe(before);
+    expect(s.ground.at(650, 400)).not.toBe(PURIFIED);
+  });
+
+  it('邊走邊按住左鍵，會淨化經過的路徑（腳邊一圈）', () => {
+    const s = openGame('seeder');
+    const p = placeAt(s, 600, 400);
+    run(s, DT_TICKS(1), { a: input({ mx: 1, fire: true }) });
+    expect(p.x).toBeGreaterThan(700);
+    for (const x of [620, 660, 700]) expect(s.ground.at(x, 400)).toBe(PURIFIED);
+    expect(s.ground.at(660, 400 + S.fire.radius - 10)).toBe(PURIFIED);
+    expect(s.ground.at(660, 400 + S.fire.radius + 20)).not.toBe(PURIFIED);
+    expect(p.ult).toBeGreaterThan(0); // 主武器的淨化照常集氣
+  });
+
+  it('腳邊對貼身的怪物造成微弱的持續傷害，範圍外的不受影響', () => {
+    const s = openGame('seeder');
+    placeAt(s, 600, 400);
+    const near = addEnemy(s, 'spitter', 640, 400);
+    const far = addEnemy(s, 'spitter', 600, 400 + S.fire.radius + 60);
+    near.hp = far.hp = 999;
+    run(s, DT_TICKS(1), { a: input({ fire: true }) });
+    expect(near.hp).toBeCloseTo(999 - S.fire.dps, 0);
+    expect(far.hp).toBe(999);
+  });
+
+  it('撒種會持續耗水，沒水就撒不出來', () => {
+    const s = openGame('seeder');
+    const p = placeAt(s, 600, 400);
+    run(s, DT_TICKS(1), { a: input({ fire: true }) });
+    expect(p.water).toBeCloseTo(S.waterMax - S.fire.waterPerSec, 0);
+    p.water = 0;
+    placeAt(s, 1000, 400);
+    run(s, 2, { a: input({ fire: true }) });
+    expect(p.spraying).toBe(false);
+    expect(s.ground.at(1000, 400)).not.toBe(PURIFIED);
+  });
+
+  it('平常移速比噴壺快 15%', () => {
+    const s = openGame('seeder');
+    s.ground.paint(800, 200, 300, PURIFIED);
+    const p = placeAt(s, 700, 200);
+    run(s, DT_TICKS(0.5), { a: input({ mx: 1 }) });
+    expect(p.x - 700).toBeCloseTo(CONFIG.speedNormal * 1.15 * 0.5, 0);
+  });
+});
+
+describe('大絕：花海疾走', () => {
+  const S = WEAPONS.seeder;
+
+  function rushGame() {
+    const s = openGame('seeder', { width: 4000 });
+    const p = placeAt(s, 600, 400);
+    p.ult = 1;
+    step(s, { a: input({ ult: true }) });
+    return { s, p };
+  }
+
+  it('強化期間移速 ×1.6', () => {
+    const { s, p } = rushGame();
+    expect(p.buff).toMatchObject({ kind: 'sprint' });
+    s.ground.paint(1000, 400, 600, PURIFIED);
+    p.x = 700;
+    run(s, DT_TICKS(0.5), { a: input({ mx: 1 }) });
+    expect(p.x - 700).toBeCloseTo(CONFIG.speedNormal * 1.15 * S.ult.speedMul * 0.5, 0);
+  });
+
+  it('走過的路徑淨化半徑變成 110，不按左鍵也會淨化；路徑的淨化不集氣，但記入淨化統計', () => {
+    const { s, p } = rushGame();
+    run(s, DT_TICKS(1), { a: input({ mx: 1 }) });
+    expect(p.x).toBeGreaterThan(800);
+    expect(s.ground.at(750, 400 + S.ult.radius - 12)).toBe(PURIFIED);
+    expect(s.ground.at(750, 400 + S.ult.radius + 20)).not.toBe(PURIFIED);
+    expect(p.stats.purified).toBeGreaterThan(200);
+    expect(p.ult).toBe(0);
+  });
+
+  it('強化期間按住左鍵撒種也不集氣', () => {
+    const { s, p } = rushGame();
+    run(s, DT_TICKS(2), { a: input({ mx: 1, fire: true }) });
+    expect(p.ult).toBe(0);
+  });
+
+  it('撞到怪物會把牠撞飛並造成傷害', () => {
+    const { s, p } = rushGame();
+    const e = addEnemy(s, 'spitter', p.x + 60, p.y + 8);
+    e.hp = 999;
+    const y0 = e.y;
+    run(s, DT_TICKS(0.3), { a: input({ mx: 1 }) });
+    expect(e.hp).toBe(999 - S.ult.ramDamage);
+    expect(e.y - y0).toBeGreaterThan(15); // 被往側面撞開
+  });
+
+  it('沒有強化時，走路碰到怪物不會撞飛', () => {
+    const s = openGame('seeder');
+    const p = placeAt(s, 600, 400);
+    const e = addEnemy(s, 'spitter', p.x + 40, p.y + 8);
+    e.hp = 999;
+    run(s, DT_TICKS(0.5), { a: input({ mx: 1 }) });
+    expect(e.hp).toBe(999);
+  });
+
+  it('8 秒後強化結束，移速恢復', () => {
+    const { s, p } = rushGame();
+    run(s, DT_TICKS(S.ult.duration) - 2);
+    expect(p.buff).not.toBeNull();
+    run(s, 2);
+    expect(p.buff).toBeNull();
+    s.ground.paint(1000, 400, 600, PURIFIED);
+    p.x = 700;
+    run(s, DT_TICKS(0.5), { a: input({ mx: 1 }) });
+    expect(p.x - 700).toBeCloseTo(CONFIG.speedNormal * 1.15 * 0.5, 0);
+  });
+
+  it('不無敵；倒地時強化立刻結束', () => {
+    const { s, p } = rushGame();
+    p.hp = 1;
+    p.sinceHurt = 0; // 剛受過傷，不會馬上回血
+    // 用遠處的孢子噴吐者打他：貼身的枯萎蟲會先被撞飛
+    addEnemy(s, 'spitter', p.x + 200, p.y);
+    for (let i = 0; i < DT_TICKS(4) && !p.downed; i++) step(s, {});
     expect(p.downed).toBe(true);
     expect(p.buff).toBeNull();
   });

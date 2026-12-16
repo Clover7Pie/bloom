@@ -1,7 +1,25 @@
 // 玩家移動規則。房主的模擬與客戶端的預測共用這一份，確保兩邊算出一樣的結果。
-import { CONFIG } from '../config';
+import { CONFIG, WEAPONS, type WeaponId } from '../config';
 import { PURIFIED, type Ground } from './ground';
 import type { MapDef } from './map';
+import type { Buff, BuffKind } from './types';
+
+/** 自身強化的移速倍率。 */
+function buffSpeedMul(kind: BuffKind | undefined): number {
+  return kind === 'sprint' ? WEAPONS.seeder.ult.speedMul : 1;
+}
+
+/** 玩家目前的移速倍率：武器倍率 × 強化倍率。 */
+export function speedMulOf(p: { weapon: WeaponId; buff: Pick<Buff, 'kind'> | null }): number {
+  return WEAPONS[p.weapon].speedMul * buffSpeedMul(p.buff?.kind);
+}
+
+/** 自身強化倒數一格；時間到回傳 null。在移動之前呼叫，房主與客戶端的重播用同樣的順序。 */
+export function advanceBuff<B extends Pick<Buff, 'left'>>(buff: B | null, dt: number): B | null {
+  if (!buff) return null;
+  buff.left -= dt;
+  return buff.left <= 1e-9 ? null : buff;
+}
 
 export interface Circle {
   x: number;

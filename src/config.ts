@@ -171,6 +171,19 @@ export const WEAPONS = {
     speedMul: 1.15,
     castRange: 0,
     ultArea: 0,
+    fire: {
+      radius: 75, // 腳邊撒種的淨化與傷害半徑（起始 55，依吞吐量測試調大）
+      dps: 14, // 腳邊的持續傷害（微弱）
+      waterPerSec: 10,
+    },
+    ult: {
+      duration: 8,
+      speedMul: 1.6, // 疾走期間的移速倍率（乘在武器倍率上）
+      radius: 110, // 疾走路徑的淨化半徑
+      ramDamage: 35, // 撞到怪物的傷害
+      ramPush: 420, // 撞飛的速度
+      ramCooldown: 0.6, // 同一隻怪物多久之後才會再被撞到
+    },
   },
   mister: {
     name: '霧化噴頭',
