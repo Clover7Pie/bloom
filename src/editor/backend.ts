@@ -7,6 +7,7 @@ import { shapeOf, verifyRoundTrip, type FieldShape } from './fieldShape';
 import { FIELD_DOCS, FIELD_GROUPS, type FieldDoc } from './fieldDocs';
 import { checkDisplayValue, toSourceText, type FieldKind } from './formats';
 import { createLayoutRoutes } from './layoutBackend';
+import { createPublisher, handlePublishRequest, type PublishEnv, type RunOptions, type RunResult } from './publish';
 
 /** 唯一允許寫入的檔案（相對於專案根目錄）。 */
 export const CONFIG_FILE = 'src/config.ts';
@@ -15,16 +16,15 @@ const EDITABLE_ROOTS: readonly string[] = ['CONFIG', 'WEAPONS'];
 
 export { API_BASE, parseFieldPath };
 
-export interface RunResult {
-  code: number;
-  output: string;
-}
+export type { RunResult, RunOptions } from './publish';
 
 export interface EditorDeps {
   readFile(path: string): Promise<string>;
   writeFile(path: string, content: string): Promise<void>;
-  /** 執行指令（跑測試、git…）。這張票券還用不到，介面先預留給發布流程。 */
-  run(command: string, args: string[]): Promise<RunResult>;
+  /** 執行指令（跑測試、git…）；options.timeoutMs 內沒結束就終止，回傳 timedOut。 */
+  run(command: string, args: string[], options?: RunOptions): Promise<RunResult>;
+  /** 發布流程需要的其餘依賴（吞吐量量測、刪檔、node 路徑、時鐘）；沒有提供時，發布的 API 回傳 501。 */
+  publish?: PublishEnv;
 }
 
 export interface FieldInfo {
@@ -125,6 +125,8 @@ export function createEditorBackend(deps: EditorDeps, docs: Readonly<Record<stri
     return result;
   }
 
+  const publisher = deps.publish ? createPublisher({ readFile: deps.readFile, writeFile: deps.writeFile, run: deps.run, ...deps.publish }, docs) : undefined;
+
   function saveValues(changes: Record<string, number>): Promise<SaveResult> {
     return serialized(() => saveValuesNow(changes));
   }
@@ -197,6 +199,8 @@ export function createEditorBackend(deps: EditorDeps, docs: Readonly<Record<stri
         const result = await saveValues(changes as Record<string, number>);
         return { status: result.ok ? 200 : 400, body: result };
       }
+      const published = await handlePublishRequest(publisher, serialized, req);
+      if (published) return published;
       return { status: 404, body: { ok: false, error: '沒有這個 API' } };
     } catch (e) {
       return { status: 500, body: { ok: false, error: e instanceof Error ? e.message : String(e) } };
