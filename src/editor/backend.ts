@@ -2,13 +2,15 @@
 // 只允許讀寫 CONFIG_FILE 這一個檔案，不接受任意路徑。
 
 import { API_BASE, parseFieldPath } from './api';
-import { findNode, listLeaves, replaceValue } from './configSource';
+import { findNode, listLeaves, replaceValue, type ValueNode } from './configSource';
+import { shapeOf, verifyRoundTrip, type FieldShape } from './fieldShape';
 import { FIELD_DOCS, FIELD_GROUPS, type FieldDoc } from './fieldDocs';
+import { checkDisplayValue, toSourceText, type FieldKind } from './formats';
 
 /** 唯一允許寫入的檔案（相對於專案根目錄）。 */
 export const CONFIG_FILE = 'src/config.ts';
-/** 這張票券開放編輯的頂層常數；武器表之後的票券再加入。 */
-const EDITABLE_ROOTS: readonly string[] = ['CONFIG'];
+/** 開放編輯的頂層常數：全域設定與武器表。 */
+const EDITABLE_ROOTS: readonly string[] = ['CONFIG', 'WEAPONS'];
 
 export { API_BASE, parseFieldPath };
 
@@ -27,12 +29,20 @@ export interface EditorDeps {
 export interface FieldInfo {
   /** 欄位路徑字串，例如 'CONFIG.difficulty.1.nestHp' */
   path: string;
-  /** number = 可編輯的數字；expr = 值是算式，目前唯讀 */
-  kind: 'number' | 'expr';
-  /** kind === 'number' 時，設定檔裡目前的值 */
+  /**
+   * 依原始碼文字判斷出的格式：number 一般數字、angle 角度、frequency 頻率、ref 參照其他欄位、
+   * expr 認不得的算式（唯讀）。說明表的 format 必須與它一致（測試會檢查）。
+   */
+  kind: FieldKind;
+  /**
+   * 表單顯示與輸入用的數字：number 為原值、angle 為「度」、frequency 為「每秒幾次」、
+   * ref 為被參照欄位目前的值；expr 為 null。送回 saveValues 的新值也用同樣的單位。
+   */
   value: number | null;
-  /** 設定檔裡這個值的原始文字，例如 '1 / 12' */
+  /** 設定檔裡這個值的原始文字，例如 '1 / 12'、'CONFIG.waterMax' */
   text: string;
+  /** kind === 'ref' 時，被參照的欄位路徑（改這個欄位 = 改被參照的那個）；其他格式沒有這個鍵 */
+  refPath?: string;
   /** 說明表裡的這一筆；缺少時是 undefined（測試會擋下） */
   doc: FieldDoc | undefined;
 }
@@ -85,10 +95,6 @@ export interface ApiResponse {
 }
 
 
-export function formatNumber(n: number): string {
-  return String(Object.is(n, -0) ? 0 : n);
-}
-
 /** 找出沒有說明的欄位路徑；說明表完整性測試用它。 */
 export function undocumentedPaths(listing: FieldListing): string[] {
   return listing.fields.filter((f) => !f.doc).map((f) => f.path);
@@ -101,15 +107,10 @@ export function createEditorBackend(deps: EditorDeps, docs: Readonly<Record<stri
     const fields: FieldInfo[] = [];
     for (const root of EDITABLE_ROOTS) {
       for (const leaf of listLeaves(source, root)) {
-        if (leaf.node.kind !== 'number' && leaf.node.kind !== 'expr') continue; // 字串與字串陣列不進表單
+        const shape = shapeOf(source, leaf.node);
+        if (!shape) continue; // 字串與字串陣列不進表單
         const path = leaf.path.join('.');
-        fields.push({
-          path,
-          kind: leaf.node.kind,
-          value: leaf.node.kind === 'number' ? (leaf.node.value ?? null) : null,
-          text: source.slice(leaf.node.start, leaf.node.end),
-          doc: docs[path],
-        });
+        fields.push({ path, ...shape, doc: docs[path] });
       }
     }
     return { groups: FIELD_GROUPS, fields };
@@ -127,21 +128,48 @@ export function createEditorBackend(deps: EditorDeps, docs: Readonly<Record<stri
     return serialized(() => saveValuesNow(changes));
   }
 
+  /** 說明表裡有範圍限制時（例如能力評分 1～5 的整數）檢查新值；沒問題回傳 null。 */
+  function limitProblem(path: string, value: number): string | null {
+    const limits = docs[path]?.limits;
+    if (!limits) return null;
+    if (value < limits.min || value > limits.max || (limits.integer && !Number.isInteger(value))) {
+      return `「${docs[path].name}」必須是 ${limits.min}～${limits.max} 的${limits.integer ? '整數' : '數字'}：${path}`;
+    }
+    return null;
+  }
+
   async function saveValuesNow(changes: Record<string, number>): Promise<SaveResult> {
     let source = await deps.readFile(CONFIG_FILE);
-    const changed: { path: string; from: string; to: string }[] = [];
+
+    // 第一輪：檢查每一筆，並把「參照欄位」換成它參照的那個欄位（同一個欄位的多筆修改必須是同一個值）
+    const plan = new Map<string, number>();
     for (const [path, value] of Object.entries(changes)) {
       const segments = parseFieldPath(path);
       if (!EDITABLE_ROOTS.includes(String(segments[0]))) return { ok: false, error: `不能修改這個欄位：${path}` };
       if (typeof value !== 'number' || !Number.isFinite(value)) return { ok: false, error: `欄位的新值必須是數字：${path}` };
       const node = findNode(source, segments);
       if (!node) return { ok: false, error: `設定檔裡沒有這個欄位：${path}` };
-      if (node.kind !== 'number') return { ok: false, error: `這個欄位的值不是單純的數字，目前不能修改：${path}` };
-      if (node.value === value) continue; // 值沒變就不動文字（保留 1.0 這種原本的寫法）
-      const from = source.slice(node.start, node.end);
-      const to = formatNumber(value);
+      const shape = shapeOf(source, node);
+      if (!shape || shape.kind === 'expr') return { ok: false, error: `這個欄位的值不是單純的數字，目前不能修改：${path}` };
+      const target = shape.refPath ?? path;
+      const formatProblem = checkDisplayValue(shape.kind === 'ref' ? 'number' : shape.kind, value);
+      const problem = limitProblem(path, value) ?? limitProblem(target, value) ?? (formatProblem && `${formatProblem}：${path}`);
+      if (problem) return { ok: false, error: problem };
+      if (plan.has(target) && plan.get(target) !== value) return { ok: false, error: `同一個欄位被指定了不同的值：${target}` };
+      plan.set(target, value);
+    }
+
+    // 第二輪：逐一改寫原始碼裡那個值，其餘文字不動
+    const changed: { path: string; from: string; to: string }[] = [];
+    for (const [path, value] of plan) {
+      const segments = parseFieldPath(path);
+      const shape = shapeOf(source, findNode(source, segments) as ValueNode) as FieldShape;
+      if (shape.value === value) continue; // 值沒變就不動文字（保留 1.0 這種原本的寫法）
+      const to = toSourceText(shape.kind as 'number' | 'angle' | 'frequency', value);
       source = replaceValue(source, segments, to);
-      changed.push({ path, from, to });
+      const unreadable = verifyRoundTrip(source, segments, shape.kind, value);
+      if (unreadable) return { ok: false, error: unreadable };
+      changed.push({ path, from: shape.text, to });
     }
     if (changed.length > 0) await deps.writeFile(CONFIG_FILE, source);
     return { ok: true, changed };

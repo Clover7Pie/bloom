@@ -2,10 +2,13 @@
 // 表單由後端回傳的「設定檔實際內容 + 說明表」產生；修改立即套用到瀏覽器記憶體裡的 CONFIG，
 // 按「儲存」才送回開發伺服器改寫 src/config.ts。
 
-import { CONFIG } from '../config';
+import { CONFIG, WEAPONS } from '../config';
 import { API_BASE } from './api';
 import type { FieldInfo, FieldListing, SaveResult } from './backend';
-import { setRuntimeValue } from './runtimeConfig';
+import { FIELD_SUBGROUPS } from './fieldDocs';
+import { checkDisplayValue } from './formats';
+import { applyRuntimeEdit } from './runtimeConfig';
+import { WEAPON_GROUP_NOTES } from './weaponFieldDocs';
 
 const SESSION_KEY = 'bloom-editor-session';
 const FALLBACK_GROUP = '未分類';
@@ -35,6 +38,22 @@ function groupOf(field: FieldInfo): string {
   return field.doc?.group ?? FALLBACK_GROUP;
 }
 
+/** 欄位的修改記在哪個鍵底下：參照欄位改的是被參照的那個欄位，所以用被參照欄位的路徑。 */
+function keyOf(field: FieldInfo): string {
+  return field.refPath ?? field.path;
+}
+
+/** 輸入的數字是否合法：有限、符合說明表的範圍限制（能力評分 1～5 的整數）、頻率大於 0。 */
+function inputProblem(field: FieldInfo, n: number): string | null {
+  const limits = field.doc?.limits;
+  if (limits && (n < limits.min || n > limits.max || (limits.integer && !Number.isInteger(n)))) {
+    return `必須是 ${limits.min}～${limits.max} 的${limits.integer ? '整數' : '數字'}`;
+  }
+  return checkDisplayValue(field.kind === 'ref' || field.kind === 'expr' ? 'number' : field.kind, n);
+}
+
+const RUNTIME_ROOTS = { CONFIG, WEAPONS };
+
 async function start(root: HTMLElement) {
   let listing: FieldListing;
   try {
@@ -48,9 +67,9 @@ async function start(root: HTMLElement) {
 
   const fields = listing.fields;
   const groups = [...listing.groups, ...(fields.some((f) => groupOf(f) === FALLBACK_GROUP) ? [FALLBACK_GROUP] : [])];
-  /** 上次儲存的值（= 設定檔裡的值） */
+  /** 上次儲存的值（= 設定檔裡的值）；角度是度、頻率是每秒幾次，鍵見 keyOf */
   const baseline = new Map<string, number>();
-  for (const f of fields) if (f.kind === 'number' && f.value !== null) baseline.set(f.path, f.value);
+  for (const f of fields) if (f.kind !== 'expr' && f.kind !== 'ref' && f.value !== null) baseline.set(f.path, f.value);
   /** 有改過、還沒儲存的欄位 → 工作中的值 */
   const edits = new Map<string, number>();
   /** 輸入內容不是合法數字的欄位 */
@@ -91,7 +110,7 @@ async function start(root: HTMLElement) {
     statusEl.className = `ed-status ${status.kind}`;
     for (const btn of tabsEl.querySelectorAll<HTMLButtonElement>('.ed-tab')) {
       const group = btn.dataset.group as string;
-      const n = fields.filter((f) => groupOf(f) === group && edits.has(f.path)).length;
+      const n = fields.filter((f) => groupOf(f) === group && edits.has(keyOf(f))).length;
       btn.querySelector('.count')?.remove();
       if (n > 0) btn.append(el('span', 'count', String(n)));
     }
@@ -118,9 +137,9 @@ async function start(root: HTMLElement) {
   }
 
   function applyRowState(row: HTMLElement, field: FieldInfo) {
-    const changed = edits.has(field.path);
+    const changed = edits.has(keyOf(field));
     row.classList.toggle('changed', changed);
-    row.classList.toggle('invalid', invalid.has(field.path));
+    row.classList.toggle('invalid', invalid.has(keyOf(field)));
     const orig = row.querySelector<HTMLElement>('.ed-orig');
     if (orig) orig.hidden = !changed;
   }
@@ -138,10 +157,16 @@ async function start(root: HTMLElement) {
     const input = el('input');
     input.dataset.path = field.path;
     input.setAttribute('aria-label', doc?.name ?? field.path);
-    if (field.kind === 'number') {
+    const key = keyOf(field);
+    input.dataset.key = key;
+    if (field.kind !== 'expr') {
       input.type = 'number';
-      input.step = 'any';
-      input.value = String(edits.get(field.path) ?? baseline.get(field.path));
+      input.step = field.doc?.limits?.integer ? '1' : 'any';
+      if (field.doc?.limits) {
+        input.min = String(field.doc.limits.min);
+        input.max = String(field.doc.limits.max);
+      }
+      input.value = String(edits.get(key) ?? baseline.get(key));
       input.addEventListener('input', () => onInput(field, input, row));
     } else {
       input.type = 'text';
@@ -149,11 +174,15 @@ async function start(root: HTMLElement) {
       input.value = field.text;
     }
     inputWrap.append(input, el('span', 'ed-unit', doc?.unit ?? ''));
-    if (field.kind === 'number') {
-      const orig = el('span', 'ed-orig', `原值：${baseline.get(field.path)}`);
+    if (field.kind !== 'expr') {
+      const orig = el('span', 'ed-orig', `原值：${baseline.get(key)}`);
       inputWrap.append(orig);
+      if (field.kind === 'ref') {
+        const target = fields.find((f) => f.path === field.refPath);
+        inputWrap.append(el('span', 'ed-readonly', `同「${target?.doc?.name ?? field.refPath}」（${field.refPath}）；改這裡就是改那個欄位。`));
+      }
     } else {
-      inputWrap.append(el('span', 'ed-readonly', '值是算式，目前唯讀；之後的票券會支援。'));
+      inputWrap.append(el('span', 'ed-readonly', '值是設定檔裡看不懂的算式，唯讀；要改請直接改 src/config.ts。'));
     }
 
     row.append(name, inputWrap, el('div', 'ed-desc', doc?.desc ?? '（說明表沒有這個欄位）'));
@@ -163,34 +192,55 @@ async function start(root: HTMLElement) {
 
   function onInput(field: FieldInfo, input: HTMLInputElement, row: HTMLElement) {
     const n = input.valueAsNumber;
-    if (input.value.trim() === '' || !Number.isFinite(n)) {
-      invalid.add(field.path);
+    const key = keyOf(field);
+    if (input.value.trim() === '' || !Number.isFinite(n) || inputProblem(field, n)) {
+      invalid.add(key);
     } else {
-      invalid.delete(field.path);
-      const original = baseline.get(field.path) as number;
-      if (n === original) edits.delete(field.path);
-      else edits.set(field.path, n);
-      setRuntimeValue(CONFIG, field.path, n); // 立即套用到記憶體裡的 CONFIG
+      invalid.delete(key);
+      const original = baseline.get(key) as number;
+      if (n === original) edits.delete(key);
+      else edits.set(key, n);
+      applyRuntimeEdit(RUNTIME_ROOTS, fields, field.path, n); // 立即套用到記憶體裡的 CONFIG 與 WEAPONS（角度、頻率會換算）
     }
     status = { text: '', kind: '' };
+    syncSameKey(key, input);
     applyRowState(row, field);
     refreshChrome();
   }
 
+  /** 同一個被參照欄位在畫面上可能有好幾列（全域欄位本身、噴壺的參照欄位）：保持它們的輸入與標示一致。 */
+  function syncSameKey(key: string, source: HTMLInputElement) {
+    for (const other of bodyEl.querySelectorAll<HTMLInputElement>('input[data-key]')) {
+      if (other === source || other.dataset.key !== key) continue;
+      other.value = source.value;
+      const otherRow = other.closest<HTMLElement>('.ed-row');
+      const otherField = fields.find((f) => f.path === otherRow?.dataset.path);
+      if (otherRow && otherField) applyRowState(otherRow, otherField);
+    }
+  }
+
   function renderBody() {
-    const inGroup = fields.filter((f) => groupOf(f) === tab);
+    const subOrder = (f: FieldInfo) => (f.doc?.subgroup ? FIELD_SUBGROUPS.indexOf(f.doc.subgroup) : -1);
+    // 武器組裡依 共通、主武器、大絕、能力評分 排列（原始碼裡能力評分在主武器之前）
+    const inGroup = fields.filter((f) => groupOf(f) === tab).sort((a, b) => subOrder(a) - subOrder(b));
     const children: HTMLElement[] = [];
+    if (WEAPON_GROUP_NOTES[tab]) children.push(el('div', 'ed-note', WEAPON_GROUP_NOTES[tab]));
     if (tab === '技術') {
       children.push(el('div', 'ed-warn', '這一組的數值改動可能讓遊戲壞掉（網路同步、地面格子、人數上限）。除非很確定，不要動。'));
     }
     if (inGroup.length === 0) children.push(el('div', 'ed-empty', '這一組沒有欄位'));
-    for (const f of inGroup) children.push(buildRow(f));
+    let lastSub: string | undefined;
+    for (const f of inGroup) {
+      if (f.doc?.subgroup && f.doc.subgroup !== lastSub) children.push(el('h2', 'ed-sub', f.doc.subgroup));
+      lastSub = f.doc?.subgroup;
+      children.push(buildRow(f));
+    }
     bodyEl.replaceChildren(...children);
   }
 
   // ── 放棄修改：把記憶體裡的 CONFIG 還原成上次儲存的值 ──
   discardBtn.addEventListener('click', () => {
-    for (const path of new Set([...edits.keys(), ...invalid])) setRuntimeValue(CONFIG, path, baseline.get(path) as number);
+    for (const key of new Set([...edits.keys(), ...invalid])) applyRuntimeEdit(RUNTIME_ROOTS, fields, key, baseline.get(key) as number);
     edits.clear();
     invalid.clear();
     status = { text: '已放棄修改', kind: '' };
