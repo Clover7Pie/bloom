@@ -166,4 +166,30 @@ describe('createThroughputRunner：分批、可取消的吞吐量計算', () => 
     expect(measured).toEqual(['can']);
     expect(states.at(-1)).toEqual({ computing: false, counts: null });
   });
+  it('量測丟出例外時：停止計算、保留上一次的結果，不會永遠停在「計算中」', () => {
+    const clock = fakeTimers();
+    const states: RunnerState<TestId>[] = [];
+    let broken = false;
+    const runner = createThroughputRunner({
+      ids: IDS,
+      measure: (id) => {
+        if (broken && id === 'hose') throw new Error('壞掉的數值');
+        return 100;
+      },
+      timers: clock.timers,
+      debounceMs: 150,
+      onChange: (s) => states.push(s),
+    });
+    runner.request();
+    clock.runAll();
+    const good = runner.state().counts;
+    expect(good).not.toBeNull();
+
+    broken = true;
+    runner.request();
+    expect(() => clock.runAll()).not.toThrow();
+    expect(runner.state().computing).toBe(false);
+    expect(runner.state().counts).toEqual(good);
+    expect(clock.count()).toBe(0);
+  });
 });

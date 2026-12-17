@@ -57,7 +57,15 @@ export function createThroughputRunner<T extends WeaponId = WeaponId>(options: T
       handle = null;
       if (gen !== generation) return;
       const id = ids[index];
-      const counts = { ...partial, [id]: measure(id) };
+      let value: number;
+      try {
+        value = measure(id);
+      } catch {
+        // 數值壞到模擬跑不動：放棄這一輪，保留上一次的結果，不要永遠停在「計算中」
+        emit({ computing: false, counts: state.counts });
+        return;
+      }
+      const counts = { ...partial, [id]: value };
       if (gen !== generation) return; // 量測期間又有新請求（或被取消）：這份結果作廢
       if (index + 1 >= ids.length) emit({ computing: false, counts: counts as Record<T, number> });
       else runFrom(gen, index + 1, counts);

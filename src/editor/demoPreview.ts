@@ -48,6 +48,10 @@ export function createDemoPreview(): DemoPreview {
   const demos: DemoPanel = mountDemoPanel(panel);
   let current: WeaponId | null = null;
   let timer = 0;
+  /** 沒有在預覽時數值改了：下次預覽（就算是同一把）要重建示範，不然會播舊數值建出來的場景。 */
+  let stale = false;
+  /** 重啟的計時器還在等（被切換武器清掉時要記成 stale，不能就這樣丟掉）。 */
+  let pending = false;
 
   return {
     el: root,
@@ -55,14 +59,27 @@ export function createDemoPreview(): DemoPreview {
       if (weapon === current) return;
       current = weapon;
       window.clearTimeout(timer);
+      if (pending) stale = true;
+      pending = false;
       panel.hidden = weapon === null;
       hint.textContent = weapon === null ? HINT : `正在預覽：${NAMES[weapon] ?? weapon}（用工作中的數值，改了會重新開始）`;
-      if (weapon) demos.setWeapon(weapon);
+      if (weapon) {
+        demos.setWeapon(weapon);
+        if (stale) demos.restart();
+        stale = false;
+      }
     },
     restart() {
-      if (!current) return;
+      if (!current) {
+        stale = true;
+        return;
+      }
       window.clearTimeout(timer);
-      timer = window.setTimeout(() => demos.restart(), RESTART_DEBOUNCE_MS);
+      pending = true;
+      timer = window.setTimeout(() => {
+        pending = false;
+        demos.restart();
+      }, RESTART_DEBOUNCE_MS);
     },
   };
 }

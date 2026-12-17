@@ -29,8 +29,8 @@ export function createLiveAside(): LiveAside {
   return {
     el: root,
     setTab(next, isLayoutTab) {
+      if (next !== tab) focus = null; // 同一個分頁重畫（儲存、放棄修改）不重設焦點
       tab = next;
-      focus = null;
       root.hidden = isLayoutTab; // UI 版面分頁用不到數值面板，把整個版面讓給它
       update();
     },
