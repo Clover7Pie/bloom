@@ -28,9 +28,17 @@ export function classifyExpression(text: string): { kind: 'angle' | 'frequency';
   return null;
 }
 
+/** 角度（度）的合理範圍：大於 0、不超過 180。 */
+export const ANGLE_RANGE = { min: 0, max: 180 } as const;
+/** 頻率（每秒次數）的合理範圍：0.01～1000。 */
+export const FREQUENCY_RANGE = { min: 0.01, max: 1000 } as const;
+
 /** 表單上的數字能不能存成這種格式；不行時回傳原因。 */
 export function checkDisplayValue(kind: FieldFormat, display: number): string | null {
-  if (kind === 'frequency' && display <= 0) return '每秒次數必須大於 0';
+  if (kind === 'angle' && !(display > ANGLE_RANGE.min && display <= ANGLE_RANGE.max)) return '角度必須大於 0 且不超過 180 度';
+  if (kind === 'frequency' && !(display >= FREQUENCY_RANGE.min && display <= FREQUENCY_RANGE.max)) {
+    return `每秒次數必須大於 0，並在 ${FREQUENCY_RANGE.min}～${FREQUENCY_RANGE.max} 之間`;
+  }
   return null;
 }
 

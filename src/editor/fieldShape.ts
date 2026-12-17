@@ -32,3 +32,15 @@ export function shapeOf(source: string, node: ValueNode): FieldShape | null {
   }
   return { kind: 'expr', value: null, text };
 }
+
+/**
+ * 寫出之前的保險：新的原始碼文字裡，這個欄位讀回來必須是同樣的格式與同樣的值（容許極小的浮點誤差）。
+ * 讀不回來（例如寫出的文字掃描器不認得，欄位會變成唯讀算式）就回傳原因，呼叫端不能寫檔。
+ */
+export function verifyRoundTrip(source: string, path: readonly PathSegment[], kind: FieldKind, display: number): string | null {
+  const node = findNode(source, path);
+  const shape = node ? shapeOf(source, node) : null;
+  const close = shape?.value !== null && shape?.value !== undefined && Math.abs(shape.value - display) <= Math.abs(display) * 1e-9;
+  if (shape && shape.kind === kind && close) return null;
+  return `新值寫進原始碼後讀不回來（寫出的是 ${node ? source.slice(node.start, node.end) : '找不到'}）：${path.join('.')}`;
+}

@@ -3,7 +3,7 @@
 
 import { API_BASE, parseFieldPath } from './api';
 import { findNode, listLeaves, replaceValue, type ValueNode } from './configSource';
-import { shapeOf, type FieldShape } from './fieldShape';
+import { shapeOf, verifyRoundTrip, type FieldShape } from './fieldShape';
 import { FIELD_DOCS, FIELD_GROUPS, type FieldDoc } from './fieldDocs';
 import { checkDisplayValue, toSourceText, type FieldKind } from './formats';
 
@@ -167,6 +167,8 @@ export function createEditorBackend(deps: EditorDeps, docs: Readonly<Record<stri
       if (shape.value === value) continue; // 值沒變就不動文字（保留 1.0 這種原本的寫法）
       const to = toSourceText(shape.kind as 'number' | 'angle' | 'frequency', value);
       source = replaceValue(source, segments, to);
+      const unreadable = verifyRoundTrip(source, segments, shape.kind, value);
+      if (unreadable) return { ok: false, error: unreadable };
       changed.push({ path, from: shape.text, to });
     }
     if (changed.length > 0) await deps.writeFile(CONFIG_FILE, source);

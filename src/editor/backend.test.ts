@@ -223,6 +223,65 @@ describe('調整頁後端：頻率欄位（表單用每秒幾次、原始碼寫 
   });
 });
 
+describe('調整頁後端：角度與頻率的合理範圍，以及寫出的文字必須讀得回來', () => {
+  async function rejected(changes: Record<string, number>) {
+    const { deps, files, writes } = fakeDeps();
+    const result = await createEditorBackend(deps).saveValues(changes);
+    expect(result.ok, JSON.stringify(changes)).toBe(false);
+    expect(writes).toEqual([]);
+    expect(files[CONFIG_FILE]).toBe(REAL_CONFIG);
+    return result.ok ? '' : result.error;
+  }
+
+  it('角度必須大於 0 且不超過 180：-5、0、181 被拒絕，檔案不變', async () => {
+    for (const bad of [-5, 0, 181, 360]) {
+      expect(await rejected({ 'WEAPONS.mister.fire.halfAngle': bad }), String(bad)).toContain('WEAPONS.mister.fire.halfAngle');
+    }
+  });
+
+  it('頻率必須在 0.01～1000 次/秒：0.0000001、0、負數、1001 被拒絕，檔案不變', async () => {
+    for (const bad of [0.0000001, 0.009, 0, -3, 1001, 1e21]) {
+      expect(await rejected({ 'WEAPONS.spritzer.fire.interval': bad }), String(bad)).toContain('WEAPONS.spritzer.fire.interval');
+      await rejected({ 'CONFIG.sprayInterval': bad });
+    }
+  });
+
+  it('範圍邊界內的值寫出後讀得回來：欄位清單的格式與值都正確，欄位仍可編輯', async () => {
+    const cases: [string, number, string][] = [
+      ['WEAPONS.mister.fire.halfAngle', 0.5, '(0.5 * Math.PI) / 180'],
+      ['WEAPONS.blower.fire.halfAngle', 180, '(180 * Math.PI) / 180'],
+      ['WEAPONS.spritzer.fire.interval', 0.01, '1 / 0.01'],
+      ['WEAPONS.balloon.fire.interval', 1000, '1 / 1000'],
+    ];
+    const { deps, files } = fakeDeps();
+    const backend = createEditorBackend(deps);
+
+    for (const [path, value, text] of cases) {
+      expect(await backend.saveValues({ [path]: value }), path).toMatchObject({ ok: true, changed: [{ path, to: text }] });
+    }
+
+    const { fields } = await backend.listFields();
+    for (const [path, value, text] of cases) {
+      const field = fields.find((f) => f.path === path);
+      expect(field, path).toMatchObject({ kind: path.includes('Angle') ? 'angle' : 'frequency', value, text });
+      expect(field?.doc?.format, path).toBe(field?.kind);
+      expect(await backend.saveValues({ [path]: value === 1000 ? 999 : 2 }), `${path} 再改一次`).toMatchObject({ ok: true });
+    }
+    expect(files[CONFIG_FILE]).toContain('(2 * Math.PI) / 180');
+  });
+
+  it('一般數字寫出後掃描器必須讀得回同一個數字：極大的 1e21 也能讀回，就照常儲存', async () => {
+    const { deps, files } = fakeDeps();
+    const backend = createEditorBackend(deps);
+
+    expect(await backend.saveValues({ 'CONFIG.bugHp': 1e21 })).toMatchObject({ ok: true });
+    const { fields } = await backend.listFields();
+
+    expect(fields.find((f) => f.path === 'CONFIG.bugHp')).toMatchObject({ kind: 'number', value: 1e21 });
+    expect(files[CONFIG_FILE]).toContain('bugHp: 1e+21,');
+  });
+});
+
 describe('調整頁後端：參照欄位（噴壺的集氣量與水量上限同全域設定）', () => {
   it('改噴壺的集氣量：只有被參照的全域「大絕集氣量」改變，武器表裡的參照文字不變', async () => {
     const { deps, files } = fakeDeps();
