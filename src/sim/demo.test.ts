@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { CONFIG } from '../config';
-import { createDemo, hasDemo, ULT_SETTLE_SECONDS, type Demo } from './demo';
+import { CONFIG, WEAPON_IDS, WEAPONS } from '../config';
+import { createDemo, DEMO_MATE_ID, DEMO_SCRIPTS, hasDemo, ULT_SETTLE_SECONDS, type Demo } from './demo';
 import type { GameEvent } from './types';
 
 /** 推進到這一輪結束（停在最後一格，還沒重置），順便收集這一輪發出的事件。 */
@@ -60,6 +60,202 @@ describe('噴壺的大絕示範', () => {
     }
     expect(castTick).toBeGreaterThan(0);
     expect((demo.game.tick - castTick) / CONFIG.tickRate).toBeGreaterThanOrEqual(ULT_SETTLE_SECONDS);
+  });
+});
+
+describe('水球投擲器的示範', () => {
+  it('主武器：水球打到巢穴，巢穴血量下降', () => {
+    const demo = createDemo('balloon', 'fire')!;
+    const nestBefore = nestHp(demo);
+    const events = runOneCycle(demo);
+    expect(events.some((e) => e.type === 'shot' && e.weapon === 'balloon')).toBe(true);
+    expect(nestHp(demo)).toBeLessThan(nestBefore);
+  });
+
+  it('大絕：豪雨轟炸有施放事件，並把一大片枯土淨化', () => {
+    const demo = createDemo('balloon', 'ult')!;
+    const events = runOneCycle(demo);
+    const casts = events.filter((e) => e.type === 'ult');
+    expect(casts).toHaveLength(1);
+    expect(casts[0]).toMatchObject({ weapon: 'balloon' });
+    // 水球雨半徑 180、18 顆水球：至少淨化 300 格（每格 16x16）
+    expect(demo.game.ground.purifiedCount).toBeGreaterThan(300);
+    expect(events.filter((e) => e.type === 'splash').length).toBeGreaterThanOrEqual(18);
+  });
+});
+
+describe('鑽根機的示範', () => {
+  it('主武器：貼著巢穴猛鑽，巢穴血量下降', () => {
+    const demo = createDemo('drill', 'fire')!;
+    const nestBefore = nestHp(demo);
+    runOneCycle(demo);
+    expect(nestHp(demo)).toBeLessThan(nestBefore);
+  });
+
+  it('大絕：深根穿刺衝刺撞上巢穴，讓它停擺', () => {
+    const demo = createDemo('drill', 'ult')!;
+    const nestBefore = nestHp(demo);
+    expect(demo.game.nests[0].stallLeft).toBe(0);
+    const events = runOneCycle(demo);
+    expect(events.filter((e) => e.type === 'ult')).toHaveLength(1);
+    expect(events.some((e) => e.type === 'dashNest')).toBe(true);
+    expect(demo.game.nests[0].stallLeft).toBeGreaterThan(0);
+    expect(nestHp(demo)).toBeLessThan(nestBefore);
+  });
+});
+
+describe('吹葉機的示範', () => {
+  const distFromPlayer = (demo: Demo, id: number) => {
+    const e = demo.game.enemies.find((q) => q.id === id)!;
+    const p = demo.game.players[0];
+    return Math.hypot(e.x - p.x, e.y - p.y);
+  };
+
+  it('場景裡有孢子噴吐者，才看得到吹散孢子', () => {
+    expect(createDemo('blower', 'fire')!.game.enemies.some((e) => e.kind === 'spitter')).toBe(true);
+    expect(createDemo('blower', 'ult')!.game.enemies.some((e) => e.kind === 'spitter')).toBe(true);
+  });
+
+  it('主武器：錐形強風把怪物推開，距離比一開始更遠', () => {
+    const demo = createDemo('blower', 'fire')!;
+    const bugs = demo.game.enemies.filter((e) => e.kind === 'bug').map((e) => e.id);
+    const start = bugs.map((id) => distFromPlayer(demo, id));
+    let farthest = 0;
+    while (!demo.finished) {
+      demo.step();
+      bugs.forEach((id, i) => {
+        if (demo.game.enemies.some((e) => e.id === id)) farthest = Math.max(farthest, distFromPlayer(demo, id) - start[i]);
+      });
+    }
+    expect(farthest).toBeGreaterThan(40); // 怪物自己只會朝玩家靠近，變遠只可能是被吹的
+  });
+
+  it('主武器：吹散空中的孢子', () => {
+    const demo = createDemo('blower', 'fire')!;
+    const events = runOneCycle(demo);
+    expect(events.some((e) => e.type === 'sporeShot')).toBe(true);
+    expect(events.some((e) => e.type === 'sporeBlown')).toBe(true);
+  });
+
+  it('大絕：藤蔓牢籠有施放事件，施放後怪物被定身、定身期間動也不動', () => {
+    const demo = createDemo('blower', 'ult')!;
+    const events: GameEvent[] = [];
+    const castTicks = Math.round(DEMO_SCRIPTS.blower!.ult.castAt * CONFIG.tickRate);
+    for (let i = 0; i < castTicks + 3; i++) {
+      demo.step();
+      events.push(...demo.drainEvents());
+    }
+    expect(events.filter((e) => e.type === 'ult')).toHaveLength(1);
+    expect(events.some((e) => e.type === 'vines')).toBe(true);
+    const frozen = demo.game.enemies.map((e) => ({ id: e.id, x: e.x, y: e.y }));
+    expect(frozen.length).toBeGreaterThanOrEqual(3);
+    expect(demo.game.enemies.every((e) => e.rootLeft > 0)).toBe(true);
+    runOneCycle(demo);
+    expect(demo.game.enemies.every((e) => e.rootLeft > 0)).toBe(true); // 這一輪播完時定身還沒結束
+    for (const f of frozen) {
+      const e = demo.game.enemies.find((q) => q.id === f.id)!;
+      expect([e.x, e.y]).toEqual([f.x, f.y]);
+    }
+  });
+});
+
+const mateOf = (demo: Demo) => demo.game.players.find((p) => p.id === DEMO_MATE_ID)!;
+
+describe('露珠瓶的示範', () => {
+  it('主武器：受傷的隊友被水泡打到，血量上升、水量補充', () => {
+    const demo = createDemo('dew', 'fire')!;
+    const before = { hp: mateOf(demo).hp, water: mateOf(demo).water };
+    expect(before.hp).toBeLessThan(CONFIG.maxHp);
+    const events = runOneCycle(demo);
+    expect(events.some((e) => e.type === 'healed' && e.id === DEMO_MATE_ID)).toBe(true);
+    expect(mateOf(demo).hp).toBeGreaterThan(before.hp);
+    expect(mateOf(demo).water).toBeGreaterThan(before.water);
+  });
+
+  it('主武器：打到怪物會讓牠減速', () => {
+    const demo = createDemo('dew', 'fire')!;
+    let slowed = false;
+    while (!demo.finished) {
+      demo.step();
+      if (demo.game.enemies.some((e) => e.slowLeft > 0)) slowed = true;
+    }
+    expect(slowed).toBe(true);
+  });
+
+  it('大絕：甘霖讓倒地的隊友在原地復活並回滿血', () => {
+    const demo = createDemo('dew', 'ult')!;
+    const mate = mateOf(demo);
+    expect(mate.downed).toBe(true);
+    const spot = { x: mate.x, y: mate.y };
+    const events = runOneCycle(demo);
+    expect(events.filter((e) => e.type === 'ult')).toHaveLength(1);
+    expect(events.some((e) => e.type === 'playerRespawn' && e.id === DEMO_MATE_ID)).toBe(true);
+    expect(mate.downed).toBe(false);
+    expect(mate.hp).toBe(CONFIG.maxHp);
+    expect(mate.x).toBe(spot.x);
+    expect(mate.y).toBe(spot.y);
+  });
+});
+
+describe('示範裡的隊友', () => {
+  it('施放甘霖之前，倒地的隊友一直倒著，血量與水量都是初始值', () => {
+    const demo = createDemo('dew', 'ult')!;
+    const castTick = 0.5 * CONFIG.tickRate;
+    for (let i = 0; i < castTick - 1; i++) demo.step(); // 大絕施放的前一格
+    const mate = mateOf(demo);
+    expect(mate.downed).toBe(true);
+    expect(mate.hp).toBe(0);
+    expect(mate.water).toBeLessThan(WEAPONS.can.waterMax);
+  });
+
+  it('旁邊有怪物在咬的隊友：沒被補給就不會掉血、不會倒地，也不會有受傷或倒地的事件', () => {
+    // 臨時換掉噴壺的示範：隊友殘血、遠離玩家，旁邊有一隻蟲只會去咬他（蟲咬一口 18，隊友只剩 10 血）
+    const original = DEMO_SCRIPTS.can!;
+    DEMO_SCRIPTS.can = { ...original, bugs: [{ x: 470, y: 60 }], mate: { at: { x: 440, y: 60 }, hp: 10, water: 10 } };
+    try {
+      const demo = createDemo('can', 'fire')!;
+      const mate = mateOf(demo);
+      const events: GameEvent[] = [];
+      let closest = Infinity;
+      let everDowned = false;
+      while (!demo.finished) {
+        demo.step();
+        events.push(...demo.drainEvents());
+        everDowned ||= mate.downed;
+        for (const e of demo.game.enemies) closest = Math.min(closest, Math.hypot(e.x - mate.x, e.y - mate.y));
+      }
+      expect(closest).toBeLessThan(CONFIG.bugRadius + CONFIG.playerRadius + 4); // 蟲確實貼到他身上、咬得到
+      expect(mate.hp).toBe(10);
+      expect(everDowned).toBe(false); // 整輪都沒倒過（不能只看最後：倒地的人 4 秒後會自己復活）
+      expect(mate.water).toBe(10);
+      expect(events.some((e) => (e.type === 'playerHurt' || e.type === 'playerDown') && e.id === DEMO_MATE_ID)).toBe(false);
+    } finally {
+      DEMO_SCRIPTS.can = original;
+    }
+  });
+
+  it('隊友沒被補給時血量與水量維持原樣，不會自己回血回水', () => {
+    const demo = createDemo('dew', 'fire')!;
+    const before = { hp: mateOf(demo).hp, water: mateOf(demo).water };
+    for (let i = 0; i < 8; i++) demo.step(); // 水泡還在路上（約 0.45 秒才會飄到隊友身上）
+    expect(mateOf(demo).hp).toBe(before.hp);
+    expect(mateOf(demo).water).toBe(before.water);
+  });
+
+  it('重置之後隊友回到初始狀態', () => {
+    const demo = createDemo('dew', 'fire')!;
+    const initial = { hp: mateOf(demo).hp, water: mateOf(demo).water, downed: mateOf(demo).downed };
+    runOneCycle(demo);
+    expect(mateOf(demo).hp).not.toBe(initial.hp);
+    demo.reset();
+    expect({ hp: mateOf(demo).hp, water: mateOf(demo).water, downed: mateOf(demo).downed }).toEqual(initial);
+  });
+
+  it('示範玩家還是 players[0]，沒有隊友的示範只有 1 位玩家', () => {
+    expect(createDemo('can', 'fire')!.game.players).toHaveLength(1);
+    const demo = createDemo('dew', 'fire')!;
+    expect(demo.game.players).toHaveLength(2);
+    expect(demo.game.players[0].id).not.toBe(DEMO_MATE_ID);
   });
 });
 
@@ -132,10 +328,32 @@ describe('示範的獨立性', () => {
 });
 
 describe('示範表', () => {
-  it('還沒有腳本的武器沒有示範', () => {
-    expect(hasDemo('can')).toBe(true);
-    expect(hasDemo('blower')).toBe(false);
-    expect(createDemo('blower', 'fire')).toBeNull();
+  it('10 把武器都有主武器與大絕示範', () => {
+    for (const id of WEAPON_IDS) {
+      expect(hasDemo(id), id).toBe(true);
+      expect(createDemo(id, 'fire'), id).not.toBeNull();
+      expect(createDemo(id, 'ult'), id).not.toBeNull();
+    }
+  });
+
+  it('沒有腳本的武器沒有示範：hasDemo 為 false、createDemo 回傳 null', () => {
+    const saved = DEMO_SCRIPTS.blower;
+    delete DEMO_SCRIPTS.blower;
+    try {
+      expect(hasDemo('blower')).toBe(false);
+      expect(createDemo('blower', 'fire')).toBeNull();
+      expect(createDemo('blower', 'ult')).toBeNull();
+      expect(hasDemo('can')).toBe(true);
+    } finally {
+      DEMO_SCRIPTS.blower = saved;
+    }
+  });
+
+  it('每個指向型大絕示範，施放前至少有 1 秒讓畫面顯示落點預覽', () => {
+    for (const id of WEAPON_IDS) {
+      if (WEAPONS[id].castRange === 0) continue;
+      expect(DEMO_SCRIPTS[id]!.ult.castAt, id).toBeGreaterThanOrEqual(1);
+    }
   });
 });
 
@@ -451,5 +669,37 @@ describe('示範物件回報的瞄準點', () => {
     const demo = createDemo('hose', 'ult')!;
     const p = demo.game.players[0];
     expect(demo.aimWorld).toEqual({ x: p.x, y: p.y });
+  });
+});
+
+describe('水球與吹葉機的落點預覽', () => {
+  it('水球的豪雨轟炸：施放前回報的瞄準點，就是之後水球雨降下的位置', () => {
+    const demo = createDemo('balloon', 'ult')!;
+    const aim = demo.aimWorld;
+    const p = demo.game.players[0];
+    expect(Math.hypot(aim.x - p.x, aim.y - p.y)).toBeGreaterThan(100);
+    let zone: { x: number; y: number } | undefined;
+    while (!demo.finished && !zone) {
+      demo.step();
+      zone = demo.game.zones.find((z) => z.kind === 'rain');
+    }
+    expect(zone).toBeDefined();
+    expect(zone!.x).toBeCloseTo(aim.x, 5);
+    expect(zone!.y).toBeCloseTo(aim.y, 5);
+  });
+
+  it('吹葉機的藤蔓牢籠：施放前回報的瞄準點，就是之後牢籠罩下的位置', () => {
+    const demo = createDemo('blower', 'ult')!;
+    const aim = demo.aimWorld;
+    const p = demo.game.players[0];
+    expect(Math.hypot(aim.x - p.x, aim.y - p.y)).toBeGreaterThan(100);
+    let vines: { x: number; y: number } | undefined;
+    while (!demo.finished && !vines) {
+      demo.step();
+      vines = demo.drainEvents().find((e) => e.type === 'vines') as { x: number; y: number } | undefined;
+    }
+    expect(vines).toBeDefined();
+    expect(vines!.x).toBeCloseTo(aim.x, 5);
+    expect(vines!.y).toBeCloseTo(aim.y, 5);
   });
 });
