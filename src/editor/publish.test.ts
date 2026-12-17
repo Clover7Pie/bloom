@@ -117,7 +117,11 @@ interface Setup {
   headLayout?: string;
   balance?: typeof GOOD_BALANCE;
   /** 指令（用空白串起來）→ 失敗時的結果 */
-  failures?: Record<string, { code: number; output: string }>;
+  failures?: Record<string, { code: number; output: string; timedOut?: boolean }>;
+  /** 每次執行指令之前呼叫（用來模擬「測試進行中，檔案被改掉」之類的事） */
+  onRun?: (key: string, files: Record<string, string>) => void;
+  /** 讀這個檔案時丟出的錯誤（預設：不存在的檔案丟 ENOENT） */
+  readErrors?: Record<string, Error>;
   changelog?: string;
   withPublish?: boolean;
 }
@@ -131,6 +135,9 @@ function harness(setup: Setup = {}) {
   };
   if (setup.changelog !== undefined) files['CHANGELOG.md'] = setup.changelog;
   const calls: string[][] = [];
+  /** 每個指令（用空白串起來）收到的逾時設定 */
+  const timeouts: Record<string, number | undefined> = {};
+  const writes: string[] = [];
   const removed: string[] = [];
   const outputs: Record<string, string> = {
     'git rev-parse --abbrev-ref HEAD': `${setup.branch ?? 'main'}\n`,
@@ -140,16 +147,21 @@ function harness(setup: Setup = {}) {
   };
   const deps: EditorDeps = {
     async readFile(path) {
+      const failure = setup.readErrors?.[path];
+      if (failure) throw failure;
       const text = files[path];
-      if (text === undefined) throw new Error(`找不到檔案：${path}`);
+      if (text === undefined) throw Object.assign(new Error(`找不到檔案：${path}`), { code: 'ENOENT' });
       return text;
     },
     async writeFile(path, content) {
+      writes.push(path);
       files[path] = content;
     },
-    async run(command, args) {
+    async run(command, args, options) {
       calls.push([command, ...args]);
       const key = [command, ...args].join(' ');
+      timeouts[key] = options?.timeoutMs;
+      setup.onRun?.(key, files);
       const failure = setup.failures?.[key] ?? Object.entries(setup.failures ?? {}).find(([k]) => key.startsWith(k))?.[1];
       if (failure) return failure;
       return { code: 0, output: outputs[key] ?? '' };
@@ -169,13 +181,16 @@ function harness(setup: Setup = {}) {
   const backend = createEditorBackend(deps, DOCS as never);
   /** 只看會改動東西的指令（排除讀取狀態的 git 指令）。 */
   const mutating = () => calls.filter((c) => !(c[0] === 'git' && ['show', 'rev-parse', 'status'].includes(c[1])));
-  return { backend, files, calls, removed, mutating };
+  return { backend, files, calls, removed, writes, timeouts, mutating };
 }
 
-const post = (backend: ReturnType<typeof harness>['backend'], body: unknown = { confirm: true }) =>
-  backend.handleRequest({ headers: LOCAL, method: 'POST', path: PUBLISH_PATH, body });
-const preview = (backend: ReturnType<typeof harness>['backend']) =>
-  backend.handleRequest({ headers: LOCAL, method: 'GET', path: PUBLISH_PREVIEW_PATH });
+type Backend = ReturnType<typeof harness>['backend'];
+const preview = (backend: Backend) => backend.handleRequest({ headers: LOCAL, method: 'GET', path: PUBLISH_PREVIEW_PATH });
+/** 沒指定內容時，先取預覽、帶上預覽給的 fingerprint 再發布（就像調整頁一樣）。 */
+async function post(backend: Backend, body?: unknown) {
+  const sent = body ?? { confirm: true, fingerprint: ((await preview(backend)).body as { fingerprint: string }).fingerprint };
+  return backend.handleRequest({ headers: LOCAL, method: 'POST', path: PUBLISH_PATH, body: sent });
+}
 
 describe('調整頁後端：發布預覽', () => {
   it('列出改過的數值（中文名稱、舊值 → 新值）與版面區塊，並附上前置檢查結果', async () => {
@@ -188,6 +203,7 @@ describe('調整頁後端：發布預覽', () => {
       ok: true,
       version: '0.1.0',
       nextVersion: '0.1.1',
+      fingerprint: '166-49a9d96a',
       values: [
         { path: 'CONFIG.bugSpeed', name: '枯萎蟲速度', from: '125', to: '150', summary: '枯萎蟲速度：125 → 150' },
         { path: 'WEAPONS.dew.fire.heal', name: '露珠瓶 治療量', from: '15', to: '20', summary: '露珠瓶 治療量：15 → 20' },
@@ -470,7 +486,14 @@ describe('調整頁後端：發布前置檢查', () => {
 
   it('沒有帶 confirm: true 的發布請求被拒絕，不會執行任何指令', async () => {
     const { backend, calls } = harness();
-    const res = await post(backend, {});
+    const res = await post(backend, { fingerprint: 'x' });
+    expect(res.status).toBe(400);
+    expect(calls).toEqual([]);
+  });
+
+  it('沒有帶 fingerprint 的發布請求被拒絕，不會執行任何指令', async () => {
+    const { backend, calls } = harness();
+    const res = await post(backend, { confirm: true });
     expect(res.status).toBe(400);
     expect(calls).toEqual([]);
   });
@@ -486,11 +509,190 @@ describe('調整頁後端：發布與儲存排隊', () => {
     const { backend, files } = harness({ changelog: OLD_CHANGELOG });
     files['src/config.ts'] = 'export const CONFIG = {\n  bugSpeed: 150,\n};\n';
     const order: string[] = [];
-    const published = post(backend).then(() => order.push('發布'));
+    const fingerprint = ((await preview(backend)).body as { fingerprint: string }).fingerprint;
+    const published = post(backend, { confirm: true, fingerprint }).then(() => order.push('發布'));
     const saved = backend.saveValues({ 'CONFIG.bugSpeed': 160 }).then(() => order.push('儲存'));
 
     await Promise.all([published, saved]);
 
     expect(order).toEqual(['發布', '儲存']);
+  });
+});
+
+describe('調整頁後端：發布逾時', () => {
+  const timedOut = { code: -1, output: '（逾時）', timedOut: true };
+
+  it('每個步驟有自己的逾時：跑測試 5 分鐘、push 2 分鐘、其他 git 指令 30 秒', async () => {
+    const { backend, timeouts } = harness({ changelog: OLD_CHANGELOG });
+
+    await post(backend);
+
+    expect(timeouts[`${NODE} ${VITEST.join(' ')}`]).toBe(300000);
+    expect(timeouts['git push']).toBe(120000);
+    expect(timeouts['git rev-parse --abbrev-ref HEAD']).toBe(30000);
+    expect(timeouts['git status --porcelain']).toBe(30000);
+    expect(timeouts[['git', 'add', '--', ...PUBLISH_FILES].join(' ')]).toBe(30000);
+    expect(timeouts[['git', 'commit', '-m', COMMIT_MESSAGE, '--', ...PUBLISH_FILES].join(' ')]).toBe(30000);
+  });
+
+  it('push 逾時：撤銷 commit、3 個檔案還原，錯誤說明是逾時並建議檢查 GitHub 登入', async () => {
+    const { backend, files, mutating } = harness({ changelog: OLD_CHANGELOG, failures: { 'git push': timedOut } });
+
+    const res = await post(backend);
+
+    const body = res.body as { stage: string; error: string; hint: string };
+    expect(res.status).toBe(500);
+    expect(body.stage).toBe('push');
+    expect(body.error).toContain('push 逾時（超過 2 分鐘沒有結束），已終止');
+    expect(body.hint).toContain('GitHub 登入');
+    expect(mutating().slice(-2)).toEqual([['git', 'push'], ['git', 'reset', '--mixed', 'HEAD~1']]);
+    expect(files['package.json']).toBe(PACKAGE_JSON);
+    expect(files['package-lock.json']).toBe(PACKAGE_LOCK);
+    expect(files['CHANGELOG.md']).toBe(OLD_CHANGELOG);
+  });
+
+  it('跑測試逾時：不 commit、不 push，檔案維持原樣，錯誤說明是逾時', async () => {
+    const { backend, files, mutating } = harness({ changelog: OLD_CHANGELOG, failures: { [`${NODE} ${VITEST.join(' ')}`]: timedOut } });
+
+    const res = await post(backend);
+
+    const body = res.body as { stage: string; error: string };
+    expect(body.stage).toBe('test');
+    expect(body.error).toContain('跑測試 逾時（超過 5 分鐘沒有結束），已終止');
+    expect(mutating()).toEqual([[NODE, ...VITEST]]);
+    expect(files['package.json']).toBe(PACKAGE_JSON);
+    expect(files['CHANGELOG.md']).toBe(OLD_CHANGELOG);
+  });
+
+  it('git commit 逾時：不 push，取消暫存並還原，錯誤說明是逾時', async () => {
+    const { backend, files, mutating } = harness({ changelog: OLD_CHANGELOG, failures: { 'git commit': timedOut } });
+
+    const res = await post(backend);
+
+    const body = res.body as { stage: string; error: string };
+    expect(body.stage).toBe('commit');
+    expect(body.error).toContain('git commit 逾時（超過 30 秒沒有結束），已終止');
+    expect(mutating().map((c) => c.slice(0, 2).join(' '))).toEqual([`${NODE} ${VITEST[0]}`, 'git add', 'git commit', 'git reset']);
+    expect(files['package.json']).toBe(PACKAGE_JSON);
+    expect(files['CHANGELOG.md']).toBe(OLD_CHANGELOG);
+  });
+
+  it('預覽時 git 指令逾時：預覽的檢查顯示逾時，不能發布', async () => {
+    const { backend } = harness({ failures: { 'git status': timedOut } });
+
+    const res = await preview(backend);
+
+    const body = res.body as { canPublish: boolean; checks: { id: string; ok: boolean; detail: string }[] };
+    expect(body.canPublish).toBe(false);
+    expect(body.checks.find((c) => c.id === 'files')?.detail).toContain('逾時');
+  });
+});
+
+describe('調整頁後端：發布的內容與預覽、檢查時一致', () => {
+  it('預覽附上設定檔與版面檔內容的 fingerprint，內容不同 fingerprint 就不同', async () => {
+    const a = harness();
+    const b = harness();
+    b.files['src/ui/layout.json'] = WORK_LAYOUT.replace('1.1', '1.2');
+
+    const fa = ((await preview(a.backend)).body as { fingerprint: string }).fingerprint;
+    const fb = ((await preview(b.backend)).body as { fingerprint: string }).fingerprint;
+    const fa2 = ((await preview(harness().backend)).body as { fingerprint: string }).fingerprint;
+
+    expect(fa).toMatch(/^[0-9a-f]+-[0-9a-f]+$/);
+    expect(fa2).toBe(fa);
+    expect(fb).not.toBe(fa);
+  });
+
+  it('fingerprint 與目前內容不符：回 409，不執行任何指令、不改任何檔案', async () => {
+    const { backend, files, calls, writes } = harness({ changelog: OLD_CHANGELOG });
+    const fingerprint = ((await preview(backend)).body as { fingerprint: string }).fingerprint;
+    files['src/config.ts'] = WORK_CONFIG.replace('heal: 20', 'heal: 99'); // 預覽之後又被改了
+    calls.length = 0;
+
+    const res = await post(backend, { confirm: true, fingerprint });
+
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({ ok: false, stage: 'precheck', error: '預覽之後內容又被修改，請重新預覽' });
+    expect(calls).toEqual([]);
+    expect(writes).toEqual([]);
+  });
+
+  it('跑測試期間設定檔被改掉：中止，不 commit、不 push，3 個檔案維持原樣', async () => {
+    const { backend, files, mutating, writes } = harness({
+      changelog: OLD_CHANGELOG,
+      onRun: (key, f) => {
+        if (key === `${NODE} ${VITEST.join(' ')}`) f['src/config.ts'] = WORK_CONFIG.replace('heal: 20', 'heal: 99');
+      },
+    });
+
+    const res = await post(backend);
+
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({ ok: false, stage: 'precheck' });
+    expect((res.body as { error: string }).error).toContain('發布期間被修改');
+    expect(mutating()).toEqual([[NODE, ...VITEST]]);
+    expect(writes).toEqual([]);
+    expect(files['package.json']).toBe(PACKAGE_JSON);
+    expect(files['package-lock.json']).toBe(PACKAGE_LOCK);
+    expect(files['CHANGELOG.md']).toBe(OLD_CHANGELOG);
+  });
+
+  it('跑測試期間版面檔被改掉：同樣中止', async () => {
+    const { backend, mutating } = harness({
+      onRun: (key, f) => {
+        if (key === `${NODE} ${VITEST.join(' ')}`) f['src/ui/layout.json'] = WORK_LAYOUT.replace('160', '170');
+      },
+    });
+
+    const res = await post(backend);
+
+    expect(res.status).toBe(409);
+    expect(mutating()).toEqual([[NODE, ...VITEST]]);
+  });
+});
+
+describe('調整頁後端：讀檔錯誤與更新紀錄檔', () => {
+  it('讀更新紀錄檔時發生 ENOENT 以外的錯誤（例如 EBUSY）：發布失敗，沒有任何檔案被覆寫或刪除', async () => {
+    const { backend, files, writes, removed, mutating } = harness({
+      changelog: OLD_CHANGELOG,
+      readErrors: { 'CHANGELOG.md': Object.assign(new Error('resource busy or locked'), { code: 'EBUSY' }) },
+    });
+
+    const res = await post(backend);
+
+    expect(res.status).toBe(400);
+    expect(res.body).toMatchObject({ ok: false, stage: 'precheck' });
+    expect((res.body as { error: string }).error).toContain('resource busy or locked');
+    expect(writes).toEqual([]);
+    expect(removed).toEqual([]);
+    expect(mutating()).toEqual([]);
+    expect(files['package.json']).toBe(PACKAGE_JSON);
+    expect(files['CHANGELOG.md']).toBe(OLD_CHANGELOG);
+  });
+});
+
+describe('調整頁後端：更新紀錄、套件檔不能有未提交的狀態', () => {
+  it('CHANGELOG.md 未追蹤：拒絕發布（否則會被這次 commit 一起帶進去）', async () => {
+    const h = harness({ status: ' M src/config.ts\n?? CHANGELOG.md\n' });
+
+    const res = await post(h.backend);
+
+    expect(res.status).toBe(400);
+    expect((res.body as { error: string }).error).toContain('CHANGELOG.md（未追蹤）');
+    expect(h.mutating()).toEqual([]);
+  });
+
+  it('package.json 或 package-lock.json 未追蹤：同樣拒絕', async () => {
+    const h = harness({ status: ' M src/config.ts\n?? package.json\n?? package-lock.json\n' });
+
+    const res = await post(h.backend);
+
+    expect(res.status).toBe(400);
+    expect((res.body as { error: string }).error).toContain('package.json（未追蹤）、package-lock.json（未追蹤）');
+  });
+
+  it('其他未追蹤的檔案仍然忽略', async () => {
+    const { backend } = harness({ status: ' M src/config.ts\n?? notes.txt\n?? docs/x.md\n' });
+    expect((await post(backend)).status).toBe(200);
   });
 });

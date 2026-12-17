@@ -27,6 +27,13 @@ const NONE = '（無）';
 const CO_AUTHOR = 'Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>';
 const CHANGELOG_TITLE = '# 更新紀錄';
 
+/** 各步驟的逾時（毫秒）。push 可能卡在登入視窗、測試可能卡住，都不能讓排隊的請求永遠等下去。 */
+export const TEST_TIMEOUT_MS = 5 * 60 * 1000;
+export const PUSH_TIMEOUT_MS = 2 * 60 * 1000;
+export const GIT_TIMEOUT_MS = 30 * 1000;
+/** 更新紀錄與套件檔不能有任何未提交的狀態（含未追蹤）：它們會被這次 commit 一起帶進去。 */
+const PROTECTED_FILES: readonly string[] = [CHANGELOG_FILE, PACKAGE_FILE, LOCK_FILE];
+
 const SCREEN_LABELS: Record<LayoutScreen, string> = { hud: '對局畫面', title: '標題畫面', lobby: '大廳', results: '結算畫面' };
 
 // ── 型別 ──
@@ -34,6 +41,13 @@ const SCREEN_LABELS: Record<LayoutScreen, string> = { hud: '對局畫面', title
 export interface RunResult {
   code: number;
   output: string;
+  /** 超過逾時時間被終止（此時 code 是 -1） */
+  timedOut?: boolean;
+}
+
+/** 執行指令的選項：timeoutMs 內沒結束就終止它，回傳 timedOut: true。 */
+export interface RunOptions {
+  timeoutMs?: number;
 }
 
 /** 一次吞吐量量測的結果：由開發伺服器用「磁碟上最新的設定」現算。 */
@@ -59,7 +73,7 @@ export interface PublishEnv {
 export interface PublishIO extends PublishEnv {
   readFile(path: string): Promise<string>;
   writeFile(path: string, content: string): Promise<void>;
-  run(command: string, args: string[]): Promise<RunResult>;
+  run(command: string, args: string[], options?: RunOptions): Promise<RunResult>;
 }
 
 export interface ValueChange {
@@ -92,6 +106,8 @@ export interface PublishPreview {
   ok: true;
   version: string;
   nextVersion: string;
+  /** 設定檔與版面檔目前內容的雜湊；發布時要帶回來，內容在預覽之後又被改過就拒絕 */
+  fingerprint: string;
   values: ValueChange[];
   layout: LayoutChange[];
   checks: PublishCheck[];
@@ -112,6 +128,8 @@ export type PublishResult =
       hint?: string;
       /** stage === 'test'：失敗的測試項目 */
       failedTests?: string[];
+      /** 內容與預覽（或檢查）時不一致：HTTP 409 */
+      conflict?: boolean;
     };
 
 // ── 小工具 ──
@@ -127,6 +145,12 @@ function displayValue(source: string, node: ValueNode): string {
   const angle = /^\(\s*(-?[\d.]+)\s*\*\s*Math\.PI\s*\)\s*\/\s*180$/.exec(text);
   if (angle) return `${formatNumber(Number(angle[1]))}°`;
   return text;
+}
+
+interface Snapshot {
+  config: string;
+  layout: string;
+  fingerprint: string;
 }
 
 type LeafMap = Map<string, { kind: ValueNode['kind']; display: string; value?: number }>;
@@ -204,17 +228,31 @@ export function diffLayout(head: string, work: string): LayoutChange[] {
   return out;
 }
 
-/** `git status --porcelain` 的輸出 → 有修改的路徑（略過沒追蹤的檔案：它們不會被這次 commit 帶進去）。 */
-export function dirtyPaths(porcelain: string): string[] {
-  const paths: string[] = [];
+/** `git status --porcelain` 的輸出 → 有狀態的路徑與是否未追蹤（已忽略的 `!!` 略過）。 */
+export function statusEntries(porcelain: string): { path: string; untracked: boolean }[] {
+  const out: { path: string; untracked: boolean }[] = [];
   for (const line of porcelain.split(/\r?\n/)) {
-    if (line.length < 4) continue;
-    if (line.startsWith('??') || line.startsWith('!!')) continue;
+    if (line.length < 4 || line.startsWith('!!')) continue;
+    const untracked = line.startsWith('??');
     const rest = line.slice(3);
     const names = rest.includes(' -> ') ? rest.split(' -> ') : [rest]; // 更名：兩邊都算
-    for (const n of names) paths.push(n.replace(/^"(.*)"$/, '$1'));
+    for (const n of names) out.push({ path: n.replace(/^"(.*)"$/, '$1'), untracked });
   }
-  return paths;
+  return out;
+}
+
+/** 簡單的字串雜湊（FNV-1a 32 位元）加上長度，只用來偵測「內容有沒有變」。 */
+export function fingerprintOf(...texts: string[]): string {
+  let h = 0x811c9dc5;
+  let length = 0;
+  for (const text of texts) {
+    for (let i = 0; i < text.length; i++) {
+      h = Math.imul(h ^ text.charCodeAt(i), 0x01000193) >>> 0;
+    }
+    h = Math.imul(h ^ 0x1f, 0x01000193) >>> 0; // 檔案之間的分隔
+    length += text.length;
+  }
+  return `${length.toString(16)}-${h.toString(16)}`;
 }
 
 const SEMVER = /^(\d+)\.(\d+)\.(\d+)$/;
@@ -287,15 +325,21 @@ function pushHint(output: string): string {
 // ── 發布器 ──
 
 export function createPublisher(io: PublishIO, docs: Readonly<Record<string, { name: string }>>) {
-  const git = (...args: string[]) => io.run('git', args);
+  const git = (...args: string[]) => io.run('git', args, { timeoutMs: args[0] === 'push' ? PUSH_TIMEOUT_MS : GIT_TIMEOUT_MS });
 
-  /** 讀不到檔案（不存在）回傳 null。 */
+  /** 檔案不存在（ENOENT）回傳 null；其他讀檔錯誤（被鎖住、沒權限…）要往外丟，不能當成「不存在」。 */
   async function readOptional(path: string): Promise<string | null> {
     try {
       return await io.readFile(path);
-    } catch {
-      return null;
+    } catch (e) {
+      if ((e as { code?: unknown } | null)?.code === 'ENOENT') return null;
+      throw e;
     }
+  }
+
+  /** 指令失敗時的說明：逾時要講清楚是逾時。 */
+  function failureText(res: RunResult, what: string, limit: string): string {
+    return res.timedOut ? `${what} 逾時（超過 ${limit}沒有結束），已終止` : res.output.trim();
   }
 
   async function currentVersion(): Promise<string> {
@@ -306,7 +350,7 @@ export function createPublisher(io: PublishIO, docs: Readonly<Record<string, { n
 
   async function gitShow(path: string): Promise<string> {
     const res = await git('show', `HEAD:${path}`);
-    if (res.code !== 0) throw new Error(`讀不到上次提交的 ${path}：${res.output.trim()}`);
+    if (res.code !== 0) throw new Error(`讀不到上次提交的 ${path}：${failureText(res, `git show ${path}`, '30 秒')}`);
     return res.output;
   }
 
@@ -326,7 +370,14 @@ export function createPublisher(io: PublishIO, docs: Readonly<Record<string, { n
     };
   }
 
-  async function collect(): Promise<PublishPreview> {
+  /** 目前磁碟上的設定檔與版面檔：預覽與發布都以這一份快照為準。 */
+  async function snapshot(): Promise<Snapshot> {
+    const config = await io.readFile(CONFIG_FILE);
+    const layout = await io.readFile(LAYOUT_FILE);
+    return { config, layout, fingerprint: fingerprintOf(config, layout) };
+  }
+
+  async function collect(snap: Snapshot): Promise<PublishPreview> {
     const version = await currentVersion();
     const nextVersion = nextPatch(version) as string;
 
@@ -336,21 +387,25 @@ export function createPublisher(io: PublishIO, docs: Readonly<Record<string, { n
       id: 'branch',
       label: '目前在 main 分支',
       ok: branchRes.code === 0 && branch === 'main',
-      detail: branchRes.code !== 0 ? `讀不到目前的分支：${branchRes.output.trim()}` : branch === 'main' ? '' : `目前在「${branch}」分支，只能在 main 分支發布`,
+      detail: branchRes.code !== 0 ? `讀不到目前的分支：${failureText(branchRes, 'git rev-parse', '30 秒')}` : branch === 'main' ? '' : `目前在「${branch}」分支，只能在 main 分支發布`,
     };
 
     const statusRes = await git('status', '--porcelain');
-    const dirty = statusRes.code === 0 ? dirtyPaths(statusRes.output) : [];
-    const others = [...new Set(dirty.filter((p) => !ALLOWED_DIRTY.includes(p)))];
+    const entries = statusRes.code === 0 ? statusEntries(statusRes.output) : [];
+    const dirty = entries.filter((e) => !e.untracked).map((e) => e.path);
+    // 沒追蹤的檔案通常不會被 commit 帶進去，所以忽略；但更新紀錄與套件檔是這次 commit 一定會 add 的，不能有任何狀態
+    const others = [...new Set(entries
+      .filter((e) => (e.untracked ? PROTECTED_FILES.includes(e.path) : !ALLOWED_DIRTY.includes(e.path)))
+      .map((e) => (e.untracked ? `${e.path}（未追蹤）` : e.path)))];
     const filesCheck: PublishCheck = {
       id: 'files',
       label: '未提交的修改只限設定檔與版面檔',
       ok: statusRes.code === 0 && others.length === 0,
-      detail: statusRes.code !== 0 ? `讀不到 git 狀態：${statusRes.output.trim()}` : others.length === 0 ? '' : `還有其他未提交的修改：${others.join('、')}。請先 commit 或還原它們`,
+      detail: statusRes.code !== 0 ? `讀不到 git 狀態：${failureText(statusRes, 'git status', '30 秒')}` : others.length === 0 ? '' : `還有其他未提交的修改：${others.join('、')}。請先 commit 或還原它們`,
     };
 
-    const values = diffValues(await gitShow(CONFIG_FILE), await io.readFile(CONFIG_FILE), docs);
-    const layout = diffLayout(await gitShow(LAYOUT_FILE), await io.readFile(LAYOUT_FILE));
+    const values = diffValues(await gitShow(CONFIG_FILE), snap.config, docs);
+    const layout = diffLayout(await gitShow(LAYOUT_FILE), snap.layout);
     const hasDirty = dirty.some((p) => ALLOWED_DIRTY.includes(p));
     const changesOk = hasDirty && values.length + layout.length > 0;
     const changesCheck: PublishCheck = {
@@ -361,12 +416,12 @@ export function createPublisher(io: PublishIO, docs: Readonly<Record<string, { n
     };
 
     const checks = [branchCheck, filesCheck, changesCheck, await checkBalance()];
-    return { ok: true, version, nextVersion, values, layout, checks, canPublish: checks.every((c) => c.ok) };
+    return { ok: true, version, nextVersion, fingerprint: snap.fingerprint, values, layout, checks, canPublish: checks.every((c) => c.ok) };
   }
 
   async function preview(): Promise<PublishPreviewResult> {
     try {
-      return await collect();
+      return await collect(await snapshot());
     } catch (e) {
       return { ok: false, error: describe(e) };
     }
@@ -377,11 +432,21 @@ export function createPublisher(io: PublishIO, docs: Readonly<Record<string, { n
     return e instanceof Error ? e.message : String(e);
   }
 
-  async function publish(): Promise<PublishResult> {
-    // ── 1. 前置檢查 ──
+  /** @param fingerprint 設計者確認的那一份預覽的 fingerprint；目前內容與它不同就拒絕。 */
+  async function publish(fingerprint: string): Promise<PublishResult> {
+    // ── 1. 前置檢查（以同一份快照為準；也先把會改動的檔案原本的內容讀好，讀不到就在改任何東西之前失敗） ──
+    let snap: Snapshot;
     let pre: PublishPreview;
+    let original: { pkg: string; lock: string; changelog: string | null };
     try {
-      pre = await collect();
+      snap = await snapshot();
+      if (snap.fingerprint !== fingerprint) return { ok: false, stage: 'precheck', conflict: true, error: '預覽之後內容又被修改，請重新預覽' };
+      pre = await collect(snap);
+      original = {
+        pkg: await io.readFile(PACKAGE_FILE),
+        lock: await io.readFile(LOCK_FILE),
+        changelog: await readOptional(CHANGELOG_FILE),
+      };
     } catch (e) {
       return { ok: false, stage: 'precheck', error: describe(e) };
     }
@@ -391,7 +456,15 @@ export function createPublisher(io: PublishIO, docs: Readonly<Record<string, { n
     }
 
     // ── 2. 跑測試（這時還沒有改任何檔案） ──
-    const test = await io.run(io.nodePath, [VITEST_ENTRY, 'run']);
+    const test = await io.run(io.nodePath, [VITEST_ENTRY, 'run'], { timeoutMs: TEST_TIMEOUT_MS });
+    if (test.timedOut) {
+      return {
+        ok: false,
+        stage: 'test',
+        error: `${failureText(test, '跑測試', '5 分鐘')}，沒有發布（沒有 commit、沒有 push）。`,
+        hint: '測試可能卡住了（例如有測試在等待永遠不會來的事件），請先在終端機執行 npx vitest run 看看卡在哪裡。',
+      };
+    }
     if (test.code !== 0) {
       const failedTests = extractFailures(test.output);
       return {
@@ -403,12 +476,17 @@ export function createPublisher(io: PublishIO, docs: Readonly<Record<string, { n
       };
     }
 
+    // ── 跑測試期間，設定檔或版面檔如果被改過，測試驗證的就不是要 commit 的內容：中止（還沒改任何檔案） ──
+    try {
+      const again = await snapshot();
+      if (again.config !== snap.config || again.layout !== snap.layout) {
+        return { ok: false, stage: 'precheck', conflict: true, error: '設定檔或版面檔在發布期間被修改，已中止，沒有發布。請重新預覽後再發布。' };
+      }
+    } catch (e) {
+      return { ok: false, stage: 'precheck', error: describe(e) };
+    }
+
     // ── 3~5. 版本號、更新紀錄 ──
-    const original = {
-      pkg: await io.readFile(PACKAGE_FILE),
-      lock: await io.readFile(LOCK_FILE),
-      changelog: await readOptional(CHANGELOG_FILE),
-    };
     async function restore(): Promise<string> {
       const problems: string[] = [];
       const attempt = async (path: string, task: () => Promise<void>) => {
@@ -441,12 +519,13 @@ export function createPublisher(io: PublishIO, docs: Readonly<Record<string, { n
     const add = await git('add', '--', ...PUBLISH_FILES);
     const commit = add.code === 0 ? await git('commit', '-m', message, '--', ...PUBLISH_FILES) : add;
     if (commit.code !== 0) {
+      const what = add.code !== 0 ? 'git add' : 'git commit';
       await git('reset', '-q', '--', ...PUBLISH_FILES); // 取消暫存，設定檔與版面檔的內容不動
       const extra = await restore();
       return {
         ok: false,
         stage: 'commit',
-        error: `${add.code !== 0 ? 'git add' : 'git commit'} 失敗，沒有發布，版本號與更新紀錄已還原：\n${commit.output.trim()}${extra}`,
+        error: `${commit.timedOut ? failureText(commit, what, '30 秒') : `${what} 失敗`}，沒有發布，版本號與更新紀錄已還原：\n${commit.output.trim()}${extra}`,
         hint: '請確認 git 是否正常（例如 user.name、user.email 是否設定、有沒有鎖定檔），再重新發布。',
       };
     }
@@ -460,8 +539,10 @@ export function createPublisher(io: PublishIO, docs: Readonly<Record<string, { n
       return {
         ok: false,
         stage: 'push',
-        error: `push 失敗，已撤銷這次的 commit，版本號與更新紀錄已還原（設定檔與版面檔的修改還在）：\n${push.output.trim()}${undoNote}${extra}`,
-        hint: pushHint(push.output),
+        error: `${push.timedOut ? failureText(push, 'push', '2 分鐘') : 'push 失敗'}，已撤銷這次的 commit，版本號與更新紀錄已還原（設定檔與版面檔的修改還在）：\n${push.output.trim()}${undoNote}${extra}`,
+        hint: push.timedOut
+          ? '很可能卡在登入（Git Credential Manager 的視窗被擋住或沒人按），請檢查 GitHub 登入，並用 git log origin/main 確認這次的 commit 有沒有已經推上去，再重新發布。'
+          : pushHint(push.output),
       };
     }
 
@@ -493,8 +574,12 @@ export async function handlePublishRequest(
   }
   // 發布必須明確帶 confirm: true（設計者在確認清單上按了確認）
   if ((req.body as { confirm?: unknown } | null | undefined)?.confirm !== true) {
-    return { status: 400, body: { ok: false, stage: 'precheck', error: '發布前必須先確認清單（請求內容應為 { confirm: true }）' } };
+    return { status: 400, body: { ok: false, stage: 'precheck', error: '發布前必須先確認清單（請求內容應為 { confirm: true, fingerprint }）' } };
   }
-  const result = await serialize(() => publisher.publish());
-  return { status: result.ok ? 200 : result.stage === 'precheck' ? 400 : 500, body: result };
+  const fingerprint = (req.body as { fingerprint?: unknown }).fingerprint;
+  if (typeof fingerprint !== 'string') {
+    return { status: 400, body: { ok: false, stage: 'precheck', error: '發布時必須帶上預覽拿到的 fingerprint' } };
+  }
+  const result = await serialize(() => publisher.publish(fingerprint));
+  return { status: result.ok ? 200 : result.conflict ? 409 : result.stage === 'precheck' ? 400 : 500, body: result };
 }

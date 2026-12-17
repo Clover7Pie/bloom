@@ -26,15 +26,40 @@ export function editorPlugin(): Plugin {
           await writeFile(temp, content, 'utf8');
           await rename(temp, target);
         },
-        run: (command, args) =>
+        run: (command, args, options?: { timeoutMs?: number }) =>
           new Promise((done) => {
             // 不經過 shell：參數原樣交給程式，不會被當成指令解讀（要執行的必須是真正的執行檔，例如 git 或 node）
-            const child = spawn(command, args, { cwd: root, shell: false });
+            // stdin 關掉、不讓 git 跳出帳密提示（否則 push 需要認證時會永遠等下去）
+            const child = spawn(command, args, {
+              cwd: root,
+              shell: false,
+              stdio: ['ignore', 'pipe', 'pipe'],
+              env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+            });
             let output = '';
+            let finished = false;
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            const finish = (result: { code: number; output: string; timedOut?: boolean }) => {
+              if (finished) return;
+              finished = true;
+              if (timer) clearTimeout(timer);
+              done(result);
+            };
             child.stdout?.on('data', (d: Buffer) => (output += d));
             child.stderr?.on('data', (d: Buffer) => (output += d));
-            child.on('error', (e: Error) => done({ code: -1, output: e.message }));
-            child.on('close', (code: number | null) => done({ code: code ?? -1, output }));
+            child.on('error', (e: Error) => finish({ code: -1, output: e.message }));
+            child.on('close', (code: number | null) => finish({ code: code ?? -1, output }));
+            if (options?.timeoutMs) {
+              timer = setTimeout(() => {
+                // 終止整個程序樹（vitest 會開子程序；git push 會開 credential helper 與 ssh）
+                if (process.platform === 'win32' && child.pid) {
+                  spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', shell: false }).on('error', () => child.kill());
+                } else {
+                  child.kill('SIGKILL');
+                }
+                finish({ code: -1, output: `${output}（逾時）`, timedOut: true });
+              }, options.timeoutMs);
+            }
           }),
         // 發布流程需要的依賴
         publish: {

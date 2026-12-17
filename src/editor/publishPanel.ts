@@ -106,7 +106,7 @@ export function createPublishControl(blockedReason: () => string | null): Publis
       );
       let result: PublishResult;
       try {
-        const res = await fetch(PUBLISH_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirm: true }) });
+        const res = await fetch(PUBLISH_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirm: true, fingerprint: p.fingerprint }) });
         result = (await res.json()) as PublishResult;
       } catch (e) {
         result = { ok: false, stage: 'push', error: `連不上開發伺服器，不確定發布有沒有完成：${e instanceof Error ? e.message : e}`, hint: '請先用 git log 與 git status 確認目前的狀態。' };
