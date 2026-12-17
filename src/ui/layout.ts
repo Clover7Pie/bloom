@@ -140,7 +140,7 @@ export interface BlockDef {
   fallback: BlockConfig;
 }
 
-/** HUD 的 6 個區塊。 */
+/** HUD 的 7 個區塊。 */
 export const HUD_BLOCKS: readonly BlockDef[] = [
   { id: 'timer', label: '計時器', width: 124, height: 42, fallback: { anchor: 't', x: 0, y: 12, scale: 1 } },
   { id: 'coverage', label: '淨化率', width: 436, height: 50, fallback: { anchor: 't', x: 0, y: 58, scale: 1 } },
@@ -154,6 +154,8 @@ export const HUD_BLOCKS: readonly BlockDef[] = [
     fallback: { anchor: 'tr', x: 10, y: 10, scale: 1 },
   },
   { id: 'banner', label: '提示橫幅', width: 800, height: 240, fallback: { anchor: 't', x: 0, y: 280, scale: 1 } },
+  // 開局顯示 9 秒的操作說明膠囊（高度 35＝字級 15＋20）
+  { id: 'help', label: '操作說明', width: 520, height: 35, fallback: { anchor: 'b', x: 0, y: 108, scale: 1 } },
 ];
 
 /**

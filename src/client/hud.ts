@@ -1,4 +1,4 @@
-// 畫面上的 HUD：計時、淨化率、自己的狀態、隊伍、小地圖、提示橫幅。
+// 畫面上的 HUD：計時、淨化率、自己的狀態、隊伍、小地圖、提示橫幅、操作說明。
 import { CONFIG, WEAPONS } from '../config';
 import type { View } from '../net/view';
 import { BLOCKED, PURIFIED } from '../sim/ground';
@@ -38,6 +38,8 @@ export class Hud {
   private banners: Banner[] = [];
   private elapsed = 0;
   private dryTip = 0;
+  /** 讓操作說明一直顯示（調整頁預覽用，不然 9 秒後它就消失、沒辦法擺位置）。 */
+  holdHelp = false;
 
   constructor(private r: Renderer) {}
 
@@ -83,17 +85,13 @@ export class Hud {
     this.block('team', screen, undefined, () => this.drawTeam(view));
     this.block('minimap', screen, minimapHeight(view.map), () => this.drawMinimap(view));
     this.block('banner', screen, undefined, () => this.drawBanners(dt));
+    if (this.holdHelp || this.elapsed < 9) this.block('help', screen, undefined, () => this.drawHelp());
 
     const self = view.players.find((p) => p.id === view.selfId);
     if (self?.downed) {
       ctx.fillStyle = 'rgba(20,10,5,0.35)';
       ctx.fillRect(0, 0, W, H);
       this.centerText(`倒地了！${Math.ceil(self.respawnTimer)} 秒後在出生點復活`, W / 2, H / 2 + 60, 26, '#ffffff');
-    }
-    if (this.elapsed < 9) {
-      ctx.globalAlpha = Math.min(1, (9 - this.elapsed) / 1.5);
-      this.pill('WASD 移動　左鍵 攻擊　Shift 潛入草叢（補水・隱身）　E 施放大絕', W / 2, H - 120, 15);
-      ctx.globalAlpha = 1;
     }
     if (this.dryTip > 0) {
       this.dryTip -= dt;
@@ -117,6 +115,14 @@ export class Hud {
     ctx.scale(rect.w / baseWidth, rect.w / baseWidth);
     draw();
     ctx.restore();
+  }
+
+  /** 操作說明區塊（大小 520×35）：開局 9 秒內顯示，最後 1.5 秒淡出；調整頁預覽讓它一直顯示。 */
+  private drawHelp() {
+    const ctx = this.r.ctx;
+    ctx.globalAlpha = this.holdHelp ? 1 : Math.min(1, (9 - this.elapsed) / 1.5);
+    this.pill('WASD 移動　左鍵 攻擊　Shift 潛入草叢（補水・隱身）　E 施放大絕', 260, 23, 15);
+    ctx.globalAlpha = 1;
   }
 
   /** 計時器區塊（原點在區塊左上角，大小 124×42）。 */

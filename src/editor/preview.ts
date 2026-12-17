@@ -23,6 +23,7 @@ let hudView: View | null = null;
 if (screen === 'hud') {
   const renderer = new Renderer(canvas);
   const hud = new Hud(renderer);
+  hud.holdHelp = true;
   const view = makePreviewView();
   hudView = view;
   hud.banner('巢穴淨化成功！', '#c8ff9a', '還剩 2 個枯萎之巢', 1e9);

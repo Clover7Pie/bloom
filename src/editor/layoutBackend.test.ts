@@ -36,7 +36,8 @@ const EXPECTED_MINIMAP_ONLY = `{
     "self": { "anchor": "bl", "x": 20, "y": 20, "scale": 1 },
     "team": { "anchor": "tl", "x": 14, "y": 16, "scale": 1 },
     "minimap": { "anchor": "bl", "x": 12.5, "y": 20, "scale": 1.5 },
-    "banner": { "anchor": "t", "x": 0, "y": 280, "scale": 1 }
+    "banner": { "anchor": "t", "x": 0, "y": 280, "scale": 1 },
+    "help": { "anchor": "b", "x": 0, "y": 108, "scale": 1 }
   },
   "title": {
     "logo": { "anchor": "t", "x": 0, "y": 150, "scale": 1 },
@@ -228,7 +229,7 @@ describe('讀取版面檔（逐欄位容錯，和遊戲端一樣）', () => {
     expect(r.problems).toBe(2);
     expect(r.layout.hud?.timer).toEqual({ anchor: 'tl', x: 1, y: 2, scale: 3 });
     expect(Object.keys(r.layout)).toEqual(['hud', 'title', 'lobby', 'results']);
-    expect(Object.keys(r.layout.hud!)).toEqual(['timer', 'coverage', 'self', 'team', 'minimap', 'banner']);
+    expect(Object.keys(r.layout.hud!)).toEqual(['timer', 'coverage', 'self', 'team', 'minimap', 'banner', 'help']);
   });
 
   it('不合法的欄位用該區塊的預設值取代，合法的欄位保留；每個不合法欄位算一處', () => {

@@ -176,6 +176,17 @@ describe('版面檔讀取', () => {
     expect(getBlockConfig({ hud: { minimap: { scale: 2.5 } } }, 'hud', 'minimap')).toEqual({ anchor: 'tr', x: 10, y: 10, scale: 2.5 });
   });
 
+  it('HUD 有計時器、淨化率、自己的狀態、隊友列表、小地圖、提示橫幅、操作說明七個區塊', () => {
+    expect(HUD_BLOCKS.map((b) => b.id)).toEqual(['timer', 'coverage', 'self', 'team', 'minimap', 'banner', 'help']);
+  });
+
+  it('操作說明預設在畫面下方正中央，位置與改成區塊之前的膠囊一致（距底邊 108、水平置中）', () => {
+    const help = HUD_BLOCKS.find((b) => b.id === 'help')!;
+    const r = resolveBlock(getBlockConfig(layoutFile as never, 'hud', 'help'), help, { width: 1920, height: 1080 });
+    expect(r.x + r.w / 2).toBeCloseTo(960);
+    expect(r.y + r.h).toBeCloseTo(1080 - 108);
+  });
+
   it('隨附的預設版面檔涵蓋每一個 HUD 區塊，且每筆都合法', () => {
     const entries = layoutFile.hud as Record<string, BlockConfig>;
     expect(Object.keys(entries).sort()).toEqual(HUD_BLOCKS.map((b) => b.id).sort());
