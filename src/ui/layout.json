@@ -1,0 +1,10 @@
+{
+  "hud": {
+    "timer": { "anchor": "t", "x": 0, "y": 12, "scale": 1 },
+    "coverage": { "anchor": "t", "x": 0, "y": 58, "scale": 1 },
+    "self": { "anchor": "bl", "x": 20, "y": 20, "scale": 1 },
+    "team": { "anchor": "tl", "x": 14, "y": 16, "scale": 1 },
+    "minimap": { "anchor": "tr", "x": 10, "y": 10, "scale": 1 },
+    "banner": { "anchor": "t", "x": 0, "y": 280, "scale": 1 }
+  }
+}
