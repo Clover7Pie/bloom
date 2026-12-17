@@ -18,9 +18,11 @@ permissions:
   pages: write
   id-token: write
 
+# 不取消進行中的流程：部署成功後還要打版本標籤，中途被取消會漏打標籤，
+# 下一次 push 就檢查不到「這個版本號已經部署過」。新的 push 會排隊等待。
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build:
