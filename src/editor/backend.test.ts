@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CONFIG } from '../config';
+import { CONFIG, WEAPONS } from '../config';
 import REAL_CONFIG from '../config.ts?raw';
 import { createEditorBackend, CONFIG_FILE, undocumentedPaths, type EditorDeps } from './backend';
 import { FIELD_DOCS } from './fieldDocs';
@@ -123,6 +123,189 @@ describe('調整頁後端：儲存陣列元素', () => {
   });
 });
 
+describe('調整頁後端：儲存武器欄位', () => {
+  it('改澆花水管的主武器射程：改到武器表裡那一行，其他文字不動', async () => {
+    const { deps, files } = fakeDeps();
+    const backend = createEditorBackend(deps);
+
+    const result = await backend.saveValues({ 'WEAPONS.hose.fire.range': 240 });
+
+    expect(result).toEqual({ ok: true, changed: [{ path: 'WEAPONS.hose.fire.range', from: '220', to: '240' }] });
+    expect(changedLines(REAL_CONFIG, files[CONFIG_FILE])).toEqual([
+      { line: 170, before: '      range: 220, // 起始 260，依吞吐量測試調短', after: '      range: 240, // 起始 260，依吞吐量測試調短' },
+    ]);
+  });
+});
+
+describe('調整頁後端：角度欄位（表單用度、原始碼寫度數乘以 π 除以 180）', () => {
+  it('吹葉機的錐形半角從 28 度改成 35 度：寫成 (35 * Math.PI) / 180，行尾註解還在', async () => {
+    const { deps, files } = fakeDeps();
+    const backend = createEditorBackend(deps);
+
+    const result = await backend.saveValues({ 'WEAPONS.blower.fire.halfAngle': 35 });
+
+    expect(result).toEqual({
+      ok: true,
+      changed: [{ path: 'WEAPONS.blower.fire.halfAngle', from: '(28 * Math.PI) / 180', to: '(35 * Math.PI) / 180' }],
+    });
+    expect(changedLines(REAL_CONFIG, files[CONFIG_FILE])).toEqual([
+      { line: 404, before: '      halfAngle: (28 * Math.PI) / 180, // 錐形左右各約 28°', after: '      halfAngle: (35 * Math.PI) / 180, // 錐形左右各約 28°' },
+    ]);
+  });
+
+  it('角度可以有小數；改成跟原本一樣的度數就不動檔案', async () => {
+    const { deps, files, writes } = fakeDeps();
+    const backend = createEditorBackend(deps);
+
+    await backend.saveValues({ 'WEAPONS.mister.fire.halfAngle': 42.5 });
+    expect(files[CONFIG_FILE]).toContain('halfAngle: (42.5 * Math.PI) / 180, // 約 70°');
+
+    const same = fakeDeps();
+    expect(await createEditorBackend(same.deps).saveValues({ 'WEAPONS.mister.fire.halfAngle': 35 })).toEqual({ ok: true, changed: [] });
+    expect(same.writes).toEqual([]);
+    expect(writes).toEqual([CONFIG_FILE]);
+  });
+});
+
+describe('調整頁後端：頻率欄位（表單用每秒幾次、原始碼寫 1 除以次數）', () => {
+  it('連發噴瓶的射速從每秒 20 發改成 25 發：寫成 1 / 25', async () => {
+    const { deps, files } = fakeDeps();
+    const backend = createEditorBackend(deps);
+
+    const result = await backend.saveValues({ 'WEAPONS.spritzer.fire.interval': 25 });
+
+    expect(result).toEqual({ ok: true, changed: [{ path: 'WEAPONS.spritzer.fire.interval', from: '1 / 20', to: '1 / 25' }] });
+    expect(changedLines(REAL_CONFIG, files[CONFIG_FILE])).toEqual([
+      { line: 279, before: '      interval: 1 / 20, // 每秒 20 發', after: '      interval: 1 / 25, // 每秒 20 發' },
+    ]);
+  });
+
+  it('噴壺的噴水間隔（全域設定）也是頻率欄位：每秒 12 滴改成 15 滴', async () => {
+    const { deps, files } = fakeDeps();
+    const backend = createEditorBackend(deps);
+
+    await backend.saveValues({ 'CONFIG.sprayInterval': 15 });
+
+    expect(changedLines(REAL_CONFIG, files[CONFIG_FILE])).toEqual([
+      { line: 39, before: '  sprayInterval: 1 / 12, // 每秒 12 滴', after: '  sprayInterval: 1 / 15, // 每秒 12 滴' },
+    ]);
+  });
+
+  it('頻率可以有小數（每秒 1.5 發）；改成跟原本一樣就不動檔案', async () => {
+    const { deps, files } = fakeDeps();
+    await createEditorBackend(deps).saveValues({ 'WEAPONS.balloon.fire.interval': 2.5 });
+    expect(files[CONFIG_FILE]).toContain('interval: 1 / 2.5, // 每秒 1.5 發');
+
+    const same = fakeDeps();
+    expect(await createEditorBackend(same.deps).saveValues({ 'WEAPONS.balloon.fire.interval': 1.5, 'CONFIG.sprayInterval': 12 })).toEqual({ ok: true, changed: [] });
+    expect(same.writes).toEqual([]);
+  });
+
+  it('頻率必須大於 0：0 或負數被拒絕，檔案不變', async () => {
+    for (const bad of [0, -3]) {
+      const { deps, files, writes } = fakeDeps();
+      const result = await createEditorBackend(deps).saveValues({ 'WEAPONS.spritzer.fire.interval': bad });
+      expect(result.ok).toBe(false);
+      expect(result.ok ? '' : result.error).toContain('大於 0');
+      expect(writes).toEqual([]);
+      expect(files[CONFIG_FILE]).toBe(REAL_CONFIG);
+    }
+  });
+
+  it('原本就寫成一般數字的間隔（高壓水槍 0.25）維持一般數字，不會自動改成頻率', async () => {
+    const { deps, files } = fakeDeps();
+
+    await createEditorBackend(deps).saveValues({ 'WEAPONS.jet.fire.interval': 0.2 });
+
+    expect(changedLines(REAL_CONFIG, files[CONFIG_FILE])).toEqual([
+      { line: 251, before: '      interval: 0.25, // 每秒 4 發', after: '      interval: 0.2, // 每秒 4 發' },
+    ]);
+  });
+});
+
+describe('調整頁後端：參照欄位（噴壺的集氣量與水量上限同全域設定）', () => {
+  it('改噴壺的集氣量：只有被參照的全域「大絕集氣量」改變，武器表裡的參照文字不變', async () => {
+    const { deps, files } = fakeDeps();
+    const backend = createEditorBackend(deps);
+
+    const result = await backend.saveValues({ 'WEAPONS.can.ultCells': 1000 });
+
+    expect(result).toEqual({ ok: true, changed: [{ path: 'CONFIG.ultCellsToCharge', from: '900', to: '1000' }] });
+    expect(changedLines(REAL_CONFIG, files[CONFIG_FILE])).toEqual([
+      { line: 50, before: '  ultCellsToCharge: 900, // 淨化多少格集滿', after: '  ultCellsToCharge: 1000, // 淨化多少格集滿' },
+    ]);
+    expect(files[CONFIG_FILE]).toContain('ultCells: CONFIG.ultCellsToCharge,');
+  });
+
+  it('改噴壺的水量上限：改到全域「噴壺水量上限」', async () => {
+    const { deps, files } = fakeDeps();
+
+    const result = await createEditorBackend(deps).saveValues({ 'WEAPONS.can.waterMax': 120 });
+
+    expect(result).toEqual({ ok: true, changed: [{ path: 'CONFIG.waterMax', from: '100', to: '120' }] });
+    expect(changedLines(REAL_CONFIG, files[CONFIG_FILE]).map((c) => c.line)).toEqual([33]);
+    expect(files[CONFIG_FILE]).toContain('waterMax: CONFIG.waterMax,');
+  });
+
+  it('同一批同時改參照欄位和被參照的欄位：值一樣就合併成一次，值不一樣就整批拒絕', async () => {
+    const same = fakeDeps();
+    const merged = await createEditorBackend(same.deps).saveValues({ 'CONFIG.waterMax': 120, 'WEAPONS.can.waterMax': 120 });
+    expect(merged).toEqual({ ok: true, changed: [{ path: 'CONFIG.waterMax', from: '100', to: '120' }] });
+
+    const conflict = fakeDeps();
+    const result = await createEditorBackend(conflict.deps).saveValues({ 'CONFIG.waterMax': 120, 'WEAPONS.can.waterMax': 130 });
+    expect(result.ok).toBe(false);
+    expect(conflict.writes).toEqual([]);
+  });
+
+  it('參照欄位的值等於目前被參照欄位的值：不動檔案', async () => {
+    const { deps, writes } = fakeDeps();
+
+    expect(await createEditorBackend(deps).saveValues({ 'WEAPONS.can.ultCells': 900 })).toEqual({ ok: true, changed: [] });
+    expect(writes).toEqual([]);
+  });
+});
+
+describe('調整頁後端：能力評分只能是 1～5 的整數', () => {
+  it('改吹葉機的輔助評分 4 → 5：改到那一格，其他評分不動', async () => {
+    const { deps, files } = fakeDeps();
+
+    const result = await createEditorBackend(deps).saveValues({ 'WEAPONS.blower.ratings.support': 5 });
+
+    expect(result).toEqual({ ok: true, changed: [{ path: 'WEAPONS.blower.ratings.support', from: '4', to: '5' }] });
+    expect(changedLines(REAL_CONFIG, files[CONFIG_FILE])).toEqual([
+      {
+        line: 401,
+        before: '    ratings: { purify: 1, damage: 1, range: 2, siege: 1, mobility: 3, support: 4 },',
+        after: '    ratings: { purify: 1, damage: 1, range: 2, siege: 1, mobility: 3, support: 5 },',
+      },
+    ]);
+  });
+
+  it('1 和 5 這兩端都可以', async () => {
+    const { deps, files } = fakeDeps();
+
+    const result = await createEditorBackend(deps).saveValues({ 'WEAPONS.can.ratings.purify': 1, 'WEAPONS.can.ratings.damage': 5 });
+
+    expect(result.ok).toBe(true);
+    expect(files[CONFIG_FILE]).toContain('ratings: { purify: 1, damage: 5, range: 3, siege: 3, mobility: 3, support: 2 },');
+  });
+
+  it('超出 1～5（0、6、負數）或不是整數（2.5）都拒絕，整批都不寫', async () => {
+    for (const bad of [0, 6, -1, 2.5, 100]) {
+      const { deps, files, writes } = fakeDeps();
+
+      const result = await createEditorBackend(deps).saveValues({ 'CONFIG.bugSpeed': 130, 'WEAPONS.hose.ratings.siege': bad });
+
+      expect(result.ok, String(bad)).toBe(false);
+      expect(result.ok ? '' : result.error, String(bad)).toContain('WEAPONS.hose.ratings.siege');
+      expect(result.ok ? '' : result.error, String(bad)).toContain('1～5');
+      expect(writes).toEqual([]);
+      expect(files[CONFIG_FILE]).toBe(REAL_CONFIG);
+    }
+  });
+});
+
 describe('調整頁後端：拒絕不合法的儲存', () => {
   async function rejects(changes: Record<string, unknown>) {
     const { deps, files, writes } = fakeDeps();
@@ -157,12 +340,44 @@ describe('調整頁後端：拒絕不合法的儲存', () => {
     await rejects({ 'CONFIG.starThresholds': 5 });
   });
 
-  it('值是算式的欄位（噴水間隔 1 / 12）目前不能改', async () => {
-    expect(await rejects({ 'CONFIG.sprayInterval': 0.1 })).toContain('CONFIG.sprayInterval');
+  it('認不得的算式（例如 100 + 25）維持唯讀：拒絕修改，檔案不變', async () => {
+    const odd = REAL_CONFIG.replace('bugSpeed: 125,', 'bugSpeed: 100 + 25,');
+    expect(odd).not.toBe(REAL_CONFIG);
+    const { deps, files, writes } = fakeDeps({ [CONFIG_FILE]: odd });
+
+    const result = await createEditorBackend(deps).saveValues({ 'CONFIG.bugSpeed': 150 });
+
+    expect(result.ok).toBe(false);
+    expect(result.ok ? '' : result.error).toContain('CONFIG.bugSpeed');
+    expect(writes).toEqual([]);
+    expect(files[CONFIG_FILE]).toBe(odd);
   });
 
-  it('不是 CONFIG 底下的路徑（武器表、其他常數、路徑跳脫）都拒絕', async () => {
-    await rejects({ 'WEAPONS.can.waterMax': 1 });
+  it('頻率的分子不是 1（2 / 5）或參照到不存在的欄位，也算認不得，維持唯讀', async () => {
+    const odd = REAL_CONFIG.replace('interval: 1 / 20,', 'interval: 2 / 5,').replace('ultCells: CONFIG.ultCellsToCharge,', 'ultCells: CONFIG.noSuchField,');
+    const { deps, writes } = fakeDeps({ [CONFIG_FILE]: odd });
+    const backend = createEditorBackend(deps);
+
+    expect((await backend.saveValues({ 'WEAPONS.spritzer.fire.interval': 3 })).ok).toBe(false);
+    expect((await backend.saveValues({ 'WEAPONS.can.ultCells': 3 })).ok).toBe(false);
+    expect(writes).toEqual([]);
+  });
+
+  it('武器的文字欄位（名稱、定位、說明）不能改', async () => {
+    await rejects({ 'WEAPONS.can.name': 5 });
+    await rejects({ 'WEAPONS.hose.role': 5 });
+    await rejects({ 'WEAPONS.mister.fireDesc': 5 });
+    await rejects({ 'WEAPONS.hose.fire': 5 });
+  });
+
+  it('武器表裡不存在的武器或欄位拒絕', async () => {
+    expect(await rejects({ 'WEAPONS.nope.fire.range': 1 })).toContain('WEAPONS.nope.fire.range');
+    expect(await rejects({ 'WEAPONS.hose.fire.noSuchField': 1 })).toContain('WEAPONS.hose.fire.noSuchField');
+    expect(await rejects({ 'WEAPONS.can.fire.range': 1 })).toContain('WEAPONS.can.fire.range');
+  });
+
+  it('不是 CONFIG 或 WEAPONS 底下的路徑（其他常數、路徑跳脫）都拒絕', async () => {
+    await rejects({ 'WEAPON_IDS.0': 1 });
     await rejects({ 'DEFAULT_WEAPON': 1 });
     await rejects({ '../package.json.version': 1 });
     await rejects({ '': 1 });
@@ -191,7 +406,7 @@ describe('調整頁後端：拒絕不合法的儲存', () => {
 });
 
 describe('調整頁後端：欄位清單', () => {
-  it('清單包含 CONFIG 所有數字欄位與它們目前的值，字串和字串陣列不在裡面', async () => {
+  it('清單包含 CONFIG 與 WEAPONS 所有數字欄位與它們目前的值，字串和字串陣列不在裡面', async () => {
     const { deps } = fakeDeps();
     const { fields } = await createEditorBackend(deps).listFields();
     const byPath = new Map(fields.map((f) => [f.path, f]));
@@ -199,32 +414,107 @@ describe('調整頁後端：欄位清單', () => {
     expect(byPath.get('CONFIG.bugSpeed')).toMatchObject({ kind: 'number', value: 125, text: '125' });
     expect(byPath.get('CONFIG.starThresholds.2')).toMatchObject({ kind: 'number', value: 0.9 });
     expect(byPath.get('CONFIG.difficulty.3.spawnCap')).toMatchObject({ kind: 'number', value: 4 });
-    expect([...byPath.keys()].filter((p) => p.includes('roomPrefix') || p.includes('nestSpawnPattern'))).toEqual([]);
-    expect(fields).toHaveLength(76);
+    expect(byPath.get('WEAPONS.hose.fire.range')).toMatchObject({ kind: 'number', value: 220, text: '220' });
+    expect(byPath.get('WEAPONS.can.ratings.siege')).toMatchObject({ kind: 'number', value: 3 });
+    expect(byPath.get('WEAPONS.blower.ult.vulnMul')).toMatchObject({ kind: 'number', value: 1.5 });
+    expect([...byPath.keys()].filter((p) => /roomPrefix|nestSpawnPattern|\.(name|role|fireDesc|ultName|ultDesc)$/.test(p))).toEqual([]);
+    expect(fields.filter((f) => f.path.startsWith('CONFIG.'))).toHaveLength(76);
+    expect(fields.filter((f) => f.path.startsWith('WEAPONS.'))).toHaveLength(215);
+    expect(fields).toHaveLength(291);
   });
 
-  it('值是算式的欄位標成 expr（唯讀），並附上原始文字', async () => {
+  it('角度欄位的值是度數、頻率欄位的值是每秒次數、參照欄位附上被參照欄位與它目前的值，並保留原始文字', async () => {
+    const { deps } = fakeDeps();
+    const { fields } = await createEditorBackend(deps).listFields();
+    const byPath = new Map(fields.map((f) => [f.path, f]));
+
+    expect(byPath.get('WEAPONS.blower.fire.halfAngle')).toMatchObject({ kind: 'angle', value: 28, text: '(28 * Math.PI) / 180' });
+    expect(byPath.get('WEAPONS.mister.fire.halfAngle')).toMatchObject({ kind: 'angle', value: 35 });
+    expect(byPath.get('WEAPONS.spritzer.fire.interval')).toMatchObject({ kind: 'frequency', value: 20, text: '1 / 20' });
+    expect(byPath.get('WEAPONS.balloon.fire.interval')).toMatchObject({ kind: 'frequency', value: 1.5 });
+    expect(byPath.get('CONFIG.sprayInterval')).toMatchObject({ kind: 'frequency', value: 12, text: '1 / 12' });
+    expect(byPath.get('WEAPONS.can.ultCells')).toMatchObject({ kind: 'ref', value: 900, text: 'CONFIG.ultCellsToCharge', refPath: 'CONFIG.ultCellsToCharge' });
+    expect(byPath.get('WEAPONS.can.waterMax')).toMatchObject({ kind: 'ref', value: 100, refPath: 'CONFIG.waterMax' });
+    // 高壓水槍的間隔原本就寫成一般數字，維持一般數字
+    expect(byPath.get('WEAPONS.jet.fire.interval')).toMatchObject({ kind: 'number', value: 0.25, text: '0.25' });
+    expect(byPath.get('CONFIG.bugSpeed')).not.toHaveProperty('refPath');
+  });
+
+  it('參照欄位顯示被參照欄位的最新值：全域的大絕集氣量改了，噴壺的集氣量跟著變', async () => {
+    const { deps } = fakeDeps();
+    const backend = createEditorBackend(deps);
+    await backend.saveValues({ 'CONFIG.ultCellsToCharge': 1234 });
+
+    const { fields } = await backend.listFields();
+
+    expect(fields.find((f) => f.path === 'WEAPONS.can.ultCells')).toMatchObject({ kind: 'ref', value: 1234, text: 'CONFIG.ultCellsToCharge' });
+  });
+
+  it('認不得的算式標成 expr（唯讀），並附上原始文字', async () => {
+    const odd = REAL_CONFIG.replace('bugSpeed: 125,', 'bugSpeed: 100 + 25,').replace('range: 220,', 'range: Math.round(219.6),');
+    const { deps } = fakeDeps({ [CONFIG_FILE]: odd });
+    const { fields } = await createEditorBackend(deps).listFields();
+
+    expect(fields.filter((f) => f.kind === 'expr').map((f) => [f.path, f.text, f.value])).toEqual([
+      ['CONFIG.bugSpeed', '100 + 25', null],
+      ['WEAPONS.hose.fire.range', 'Math.round(219.6)', null],
+    ]);
+  });
+
+  it('目前的設定檔裡所有欄位都認得格式：沒有任何唯讀的算式', async () => {
     const { deps } = fakeDeps();
     const { fields } = await createEditorBackend(deps).listFields();
 
-    expect(fields.filter((f) => f.kind === 'expr').map((f) => [f.path, f.text, f.value])).toEqual([['CONFIG.sprayInterval', '1 / 12', null]]);
+    expect(fields.filter((f) => f.kind === 'expr').map((f) => f.path)).toEqual([]);
+    expect(fields.filter((f) => f.kind === 'angle').map((f) => f.path)).toEqual(['WEAPONS.mister.fire.halfAngle', 'WEAPONS.blower.fire.halfAngle']);
+    expect(fields.filter((f) => f.kind === 'frequency').map((f) => f.path)).toEqual([
+      'CONFIG.sprayInterval',
+      'WEAPONS.spritzer.fire.interval',
+      'WEAPONS.spritzer.ult.interval',
+      'WEAPONS.balloon.fire.interval',
+      'WEAPONS.dew.fire.interval',
+    ]);
+    expect(fields.filter((f) => f.kind === 'ref').map((f) => f.path)).toEqual(['WEAPONS.can.ultCells', 'WEAPONS.can.waterMax']);
   });
 
-  it('清單依分組定義的順序提供分組名稱，技術欄位另成一組並標明', async () => {
+  it('清單依分組定義的順序提供分組名稱：全域各組、10 把武器各一組、技術放最後；技術欄位另成一組並標明', async () => {
     const { deps } = fakeDeps();
     const listing = await createEditorBackend(deps).listFields();
     const technical = listing.fields.filter((f) => f.doc?.technical).map((f) => f.path);
 
-    expect(listing.groups).toEqual(['對局', '玩家', '生命水', '噴壺', '大絕：生命綻放', '巢穴', '枯萎蟲', '孢子噴吐者', '難度表', '技術']);
+    expect(listing.groups).toEqual([
+      '對局', '玩家', '生命水', '噴壺', '大絕：生命綻放', '巢穴', '枯萎蟲', '孢子噴吐者', '難度表',
+      '武器：噴壺', '武器：澆花水管', '武器：播種推車', '武器：霧化噴頭', '武器：高壓水槍',
+      '武器：連發噴瓶', '武器：水球投擲器', '武器：鑽根機', '武器：露珠瓶', '武器：吹葉機',
+      '技術',
+    ]);
     expect(technical).toEqual(['CONFIG.tickRate', 'CONFIG.snapshotRate', 'CONFIG.interpDelayMs', 'CONFIG.maxPlayers', 'CONFIG.cellSize']);
     expect(listing.fields.filter((f) => f.doc?.group === '技術').map((f) => f.path)).toEqual(technical);
   });
 
-  it('清單裡的每個數字欄位都找得到：照著儲存同樣的值不會報錯', async () => {
+  it('每把武器各自一組，組內分成共通、主武器、大絕、能力評分', async () => {
+    const { deps } = fakeDeps();
+    const { fields } = await createEditorBackend(deps).listFields();
+    const of = (group: string, subgroup: string) => fields.filter((f) => f.doc?.group === group && f.doc?.subgroup === subgroup).map((f) => f.path);
+
+    expect(of('武器：露珠瓶', '共通')).toEqual(['WEAPONS.dew.ultCells', 'WEAPONS.dew.waterMax', 'WEAPONS.dew.speedMul', 'WEAPONS.dew.castRange', 'WEAPONS.dew.ultArea']);
+    expect(of('武器：露珠瓶', '大絕')).toEqual(['WEAPONS.dew.ult.reviveInvuln']);
+    expect(of('武器：露珠瓶', '主武器')).toHaveLength(11);
+    expect(of('武器：露珠瓶', '能力評分')).toEqual([
+      'WEAPONS.dew.ratings.purify', 'WEAPONS.dew.ratings.damage', 'WEAPONS.dew.ratings.range',
+      'WEAPONS.dew.ratings.siege', 'WEAPONS.dew.ratings.mobility', 'WEAPONS.dew.ratings.support',
+    ]);
+    // 噴壺的主武器與大絕參數在全域設定裡，武器組只有共通與能力評分
+    expect(of('武器：噴壺', '主武器')).toEqual([]);
+    expect(of('武器：噴壺', '大絕')).toEqual([]);
+    expect(of('武器：噴壺', '共通')).toHaveLength(5);
+  });
+
+  it('清單裡的每個可編輯欄位都找得到：照著儲存同樣的值不會報錯', async () => {
     const { deps, writes } = fakeDeps();
     const backend = createEditorBackend(deps);
     const { fields } = await backend.listFields();
-    const same = Object.fromEntries(fields.filter((f) => f.kind === 'number').map((f) => [f.path, f.value as number]));
+    const same = Object.fromEntries(fields.filter((f) => f.kind !== 'expr').map((f) => [f.path, f.value as number]));
 
     expect(await backend.saveValues(same)).toEqual({ ok: true, changed: [] });
     expect(writes).toEqual([]);
@@ -232,7 +522,7 @@ describe('調整頁後端：欄位清單', () => {
 });
 
 describe('調整頁後端：說明表完整', () => {
-  it('處理程序列出的每一個 CONFIG 數值欄位都有說明（名稱、單位、說明、分組齊全）', async () => {
+  it('處理程序列出的每一個 CONFIG 與 WEAPONS 數值欄位都有說明（名稱、單位、說明、分組、格式齊全）', async () => {
     const { deps } = fakeDeps();
     const listing = await createEditorBackend(deps).listFields();
 
@@ -245,6 +535,30 @@ describe('調整頁後端：說明表完整', () => {
     }
   });
 
+  it('說明表標示的格式與原始碼實際的寫法一致（角度、頻率、參照、一般數字）', async () => {
+    const { deps } = fakeDeps();
+    const { fields } = await createEditorBackend(deps).listFields();
+
+    expect(fields.filter((f) => f.doc && f.doc.format !== f.kind).map((f) => `${f.path}：說明表寫 ${f.doc?.format}，原始碼是 ${f.kind}`)).toEqual([]);
+  });
+
+  it('原始碼把欄位改成別種寫法、說明表沒跟著改：格式一致性檢查會抓到', async () => {
+    const changed = REAL_CONFIG.replace('interval: 0.25,', 'interval: 1 / 4,').replace('halfAngle: (28 * Math.PI) / 180,', 'halfAngle: 0.49,');
+    const { deps } = fakeDeps({ [CONFIG_FILE]: changed });
+    const { fields } = await createEditorBackend(deps).listFields();
+
+    expect(fields.filter((f) => f.doc && f.doc.format !== f.kind).map((f) => f.path)).toEqual(['WEAPONS.jet.fire.interval', 'WEAPONS.blower.fire.halfAngle']);
+  });
+
+  it('每把武器的 6 項能力評分都有說明，而且限制為 1～5 的整數', async () => {
+    const { deps } = fakeDeps();
+    const { fields } = await createEditorBackend(deps).listFields();
+    const ratings = fields.filter((f) => f.path.includes('.ratings.'));
+
+    expect(ratings).toHaveLength(60);
+    for (const f of ratings) expect(f.doc?.limits, f.path).toEqual({ min: 1, max: 5, integer: true });
+  });
+
   it('說明表沒有多餘的條目：每一筆說明都對得到設定檔裡實際存在的欄位', async () => {
     const { deps } = fakeDeps();
     const paths = new Set((await createEditorBackend(deps).listFields()).fields.map((f) => f.path));
@@ -252,13 +566,13 @@ describe('調整頁後端：說明表完整', () => {
     expect(Object.keys(FIELD_DOCS).filter((key) => !paths.has(key))).toEqual([]);
   });
 
-  it('故意少一筆說明：完整性檢查會抓到那個欄位', async () => {
+  it('故意少一筆說明：完整性檢查會抓到那個欄位（全域欄位和武器欄位都一樣）', async () => {
     const { deps } = fakeDeps();
-    const { 'CONFIG.bugSpeed': _removed, ...incomplete } = FIELD_DOCS;
+    const { 'CONFIG.bugSpeed': _a, 'WEAPONS.hose.fire.range': _b, 'WEAPONS.can.ratings.siege': _c, ...incomplete } = FIELD_DOCS;
 
     const listing = await createEditorBackend(deps, incomplete).listFields();
 
-    expect(undocumentedPaths(listing)).toEqual(['CONFIG.bugSpeed']);
+    expect(undocumentedPaths(listing)).toEqual(['CONFIG.bugSpeed', 'WEAPONS.can.ratings.siege', 'WEAPONS.hose.fire.range']);
   });
 
   it('設定檔新增一個數字欄位卻沒補說明：完整性檢查會抓到它', async () => {
@@ -271,7 +585,17 @@ describe('調整頁後端：說明表完整', () => {
     expect(undocumentedPaths(listing)).toEqual(['CONFIG.brandNewField']);
   });
 
-  it('欄位清單與瀏覽器裡實際的 CONFIG 物件一致（掃描器沒有漏欄位或多欄位）', async () => {
+  it('武器新增一個數字欄位卻沒補說明：完整性檢查也會抓到它', async () => {
+    const withNewField = REAL_CONFIG.replace('      range: 220, //', '      brandNewParam: 3,\r\n      range: 220, //');
+    expect(withNewField).not.toBe(REAL_CONFIG);
+    const { deps } = fakeDeps({ [CONFIG_FILE]: withNewField });
+
+    const listing = await createEditorBackend(deps).listFields();
+
+    expect(undocumentedPaths(listing)).toEqual(['WEAPONS.hose.fire.brandNewParam']);
+  });
+
+  it('欄位清單與瀏覽器裡實際的 CONFIG、WEAPONS 物件一致（掃描器沒有漏欄位或多欄位）', async () => {
     const { deps } = fakeDeps();
     const { fields } = await createEditorBackend(deps).listFields();
     const runtime: [string, number][] = [];
@@ -282,10 +606,15 @@ describe('調整頁後端：說明表完整', () => {
       }
     };
     walk(CONFIG, 'CONFIG');
+    walk(WEAPONS, 'WEAPONS');
 
     expect(fields.map((f) => f.path)).toEqual(runtime.map(([p]) => p));
-    // 數字欄位的值與執行期物件相同；算式欄位（噴水間隔）用算出來的結果比
-    expect(fields.map((f) => (f.kind === 'number' ? f.value : 1 / 12))).toEqual(runtime.map(([, v]) => v));
+    // 一般數字與參照：表單上的值 = 記憶體裡的值；角度：度 × π ÷ 180 = 弧度；頻率：1 ÷ 每秒次數 = 間隔秒數
+    const expected = (f: (typeof fields)[number]) => {
+      const v = f.value as number;
+      return f.kind === 'angle' ? (v * Math.PI) / 180 : f.kind === 'frequency' ? 1 / v : v;
+    };
+    expect(fields.map(expected)).toEqual(runtime.map(([, v]) => v));
   });
 });
 
@@ -295,7 +624,7 @@ describe('調整頁後端：HTTP 介面', () => {
     const res = await createEditorBackend(deps).handleRequest({ headers: LOCAL, method: 'GET', path: '/__editor/api/fields' });
 
     expect(res.status).toBe(200);
-    expect((res.body as { fields: unknown[] }).fields).toHaveLength(76);
+    expect((res.body as { fields: unknown[] }).fields).toHaveLength(291);
   });
 
   it('POST 儲存：回 200，檔案真的改了', async () => {

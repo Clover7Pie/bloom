@@ -2,10 +2,18 @@
 // 鍵是欄位路徑字串，例如 'CONFIG.bugSpeed'、'CONFIG.difficulty.1.nestHp'、'CONFIG.starThresholds.2'。
 // 調整頁的表單由「設定檔實際內容 + 這張表」產生。新增欄位時只要在這裡補一筆；
 // 漏寫的話，backend.test.ts 的「說明表完整」會失敗。
+// 10 把武器的欄位（鍵像 'WEAPONS.hose.fire.range'）在 weaponFieldDocs.ts。
 
-/** 表單的分組，順序就是畫面上的順序。 */
-export const FIELD_GROUPS = ['對局', '玩家', '生命水', '噴壺', '大絕：生命綻放', '巢穴', '枯萎蟲', '孢子噴吐者', '難度表', '技術'] as const;
-export type FieldGroup = (typeof FIELD_GROUPS)[number];
+import type { FieldFormat } from './formats';
+import { buildWeaponDocs, WEAPON_GROUPS } from './weaponFieldDocs';
+
+/** 表單的分組，順序就是畫面上的順序：全域設定各組 → 10 把武器各一組 → 技術。 */
+export const FIELD_GROUPS: readonly string[] = ['對局', '玩家', '生命水', '噴壺', '大絕：生命綻放', '巢穴', '枯萎蟲', '孢子噴吐者', '難度表', ...WEAPON_GROUPS, '技術'];
+export type FieldGroup = string;
+
+/** 武器組裡的子組，順序就是畫面上的順序。 */
+export const FIELD_SUBGROUPS = ['共通', '主武器', '大絕', '能力評分'] as const;
+export type FieldSubgroup = (typeof FIELD_SUBGROUPS)[number];
 
 export interface FieldDoc {
   /** 中文名稱 */
@@ -15,12 +23,18 @@ export interface FieldDoc {
   /** 一句說明：改了它會發生什麼事 */
   desc: string;
   group: FieldGroup;
+  /** 武器組裡的子組（共通、主武器、大絕、能力評分）；全域設定沒有 */
+  subgroup?: FieldSubgroup;
+  /** 顯示格式：number 一般數字、angle 角度（存弧度、顯示度）、frequency 頻率（存間隔秒數、顯示每秒次數）、ref 參照其他欄位 */
+  format: FieldFormat;
+  /** 數值範圍限制（例如能力評分只能是 1～5 的整數）；沒有限制時省略 */
+  limits?: { min: number; max: number; integer?: boolean };
   /** 技術欄位：改動可能讓遊戲壞掉（網路、格子大小、人數上限…） */
   technical: boolean;
 }
 
-function doc(group: FieldGroup, name: string, unit: string, desc: string, technical = false): FieldDoc {
-  return { group, name, unit, desc, technical };
+function doc(group: FieldGroup, name: string, unit: string, desc: string, options: { technical?: boolean; format?: FieldFormat } = {}): FieldDoc {
+  return { group, name, unit, desc, format: options.format ?? 'number', technical: options.technical ?? false };
 }
 
 /** 難度表的一列（索引 = 玩家人數 - 1）。 */
@@ -35,11 +49,11 @@ function difficultyRow(index: number): Record<string, FieldDoc> {
 
 export const FIELD_DOCS: Readonly<Record<string, FieldDoc>> = {
   // ── 技術 ──
-  'CONFIG.tickRate': doc('技術', '模擬頻率', '次/秒', '房主每秒推進幾格模擬；房主與所有玩家必須一致，時間換算與預測都依它計算。', true),
-  'CONFIG.snapshotRate': doc('技術', '快照頻率', '次/秒', '房主每秒送給其他玩家幾次遊戲畫面快照；越高越順但越吃頻寬；超過模擬頻率也不會更快。', true),
-  'CONFIG.interpDelayMs': doc('技術', '內插延遲', '毫秒', '其他角色刻意延遲多久才顯示，用來讓動作平滑；太小會抖動，太大會有明顯延遲。', true),
-  'CONFIG.maxPlayers': doc('技術', '人數上限', '人', '一個房間最多幾人；難度表只有 4 列，超過 4 會找不到對應的難度。', true),
-  'CONFIG.cellSize': doc('技術', '地面格子大小', '像素', '地面淨化／枯萎的格子邊長；它決定地面資料量與網路傳輸格式，淨化率、集氣格數也都用格子計算。', true),
+  'CONFIG.tickRate': doc('技術', '模擬頻率', '次/秒', '房主每秒推進幾格模擬；房主與所有玩家必須一致，時間換算與預測都依它計算。', { technical: true }),
+  'CONFIG.snapshotRate': doc('技術', '快照頻率', '次/秒', '房主每秒送給其他玩家幾次遊戲畫面快照；越高越順但越吃頻寬；超過模擬頻率也不會更快。', { technical: true }),
+  'CONFIG.interpDelayMs': doc('技術', '內插延遲', '毫秒', '其他角色刻意延遲多久才顯示，用來讓動作平滑；太小會抖動，太大會有明顯延遲。', { technical: true }),
+  'CONFIG.maxPlayers': doc('技術', '人數上限', '人', '一個房間最多幾人；難度表只有 4 列，超過 4 會找不到對應的難度。', { technical: true }),
+  'CONFIG.cellSize': doc('技術', '地面格子大小', '像素', '地面淨化／枯萎的格子邊長；它決定地面資料量與網路傳輸格式，淨化率、集氣格數也都用格子計算。', { technical: true }),
 
   // ── 對局 ──
   'CONFIG.matchDuration': doc('對局', '一局時間', '秒', '一局的長度，時間到就結算。'),
@@ -67,7 +81,7 @@ export const FIELD_DOCS: Readonly<Record<string, FieldDoc>> = {
   'CONFIG.waterRefillSubmerged': doc('生命水', '潛入回水速度', '水量/秒', '潛入草叢時每秒回復的生命水，比站著快很多。'),
 
   // ── 噴壺 ──
-  'CONFIG.sprayInterval': doc('噴壺', '噴水間隔', '秒/滴', '噴壺每兩滴水之間的間隔；間隔越短射速越快。目前寫成算式（1 ÷ 每秒滴數）。'),
+  'CONFIG.sprayInterval': doc('噴壺', '噴水速度', '滴/秒', '噴壺每秒噴出幾滴水；越高越快、也越耗水。', { format: 'frequency' }),
   'CONFIG.sprayRange': doc('噴壺', '射程', '像素', '水滴最遠能飛多遠。'),
   'CONFIG.dropletSpeed': doc('噴壺', '水滴飛行速度', '像素/秒', '水滴離開噴口後的飛行速度。'),
   'CONFIG.dropletSpread': doc('噴壺', '散布角度', '弧度', '瞄準方向左右各隨機偏移的最大角度；越大水柱越寬。'),
@@ -121,4 +135,7 @@ export const FIELD_DOCS: Readonly<Record<string, FieldDoc>> = {
   ...difficultyRow(1),
   ...difficultyRow(2),
   ...difficultyRow(3),
+
+  // ── 10 把武器 ──
+  ...buildWeaponDocs(),
 };
