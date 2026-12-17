@@ -6,5 +6,23 @@
     "team": { "anchor": "tl", "x": 14, "y": 16, "scale": 1 },
     "minimap": { "anchor": "tr", "x": 10, "y": 10, "scale": 1 },
     "banner": { "anchor": "t", "x": 0, "y": 280, "scale": 1 }
+  },
+  "title": {
+    "logo": { "anchor": "t", "x": 0, "y": 150, "scale": 1 },
+    "entry": { "anchor": "t", "x": 0, "y": 348, "scale": 1 },
+    "howto": { "anchor": "t", "x": 0, "y": 711, "scale": 1 }
+  },
+  "lobby": {
+    "room": { "anchor": "t", "x": -488, "y": 50, "scale": 1 },
+    "players": { "anchor": "t", "x": 70, "y": 50, "scale": 1 },
+    "weapons": { "anchor": "t", "x": -178, "y": 265, "scale": 1 },
+    "panel": { "anchor": "t", "x": 558, "y": 50, "scale": 1 },
+    "actions": { "anchor": "t", "x": -178, "y": 715, "scale": 1 },
+    "howto": { "anchor": "t", "x": -178, "y": 824, "scale": 1 }
+  },
+  "results": {
+    "summary": { "anchor": "t", "x": 0, "y": 200, "scale": 1 },
+    "table": { "anchor": "t", "x": 0, "y": 438, "scale": 1 },
+    "actions": { "anchor": "t", "x": 0, "y": 715, "scale": 1 }
   }
 }

@@ -4,6 +4,8 @@ import { mountDemoPanel } from '../client/demoPanel';
 import { ABILITIES, ABILITY_IDS, WEAPON_IDS, WEAPONS, type WeaponId } from '../config';
 import type { MatchResult, PlayerSlot } from '../sim/types';
 import { APP_VERSION } from '../version';
+import type { LayoutScreen } from './layout';
+import { createBlock, createStage, watchStage } from './stage';
 
 type Child = Node | string | null | undefined | false;
 
@@ -18,6 +20,16 @@ function h<K extends keyof HTMLElementTagNameMap>(
     else if (k === 'class') el.className = v as string;
     else if (v !== undefined) el.setAttribute(k, v as string);
   }
+  for (const c of children) {
+    if (c === null || c === undefined || c === false) continue;
+    el.append(typeof c === 'string' ? document.createTextNode(c) : c);
+  }
+  return el;
+}
+
+/** 一個放卡片底色的區塊（標題、大廳、結算的區塊都用它）。 */
+function block(screen: LayoutScreen, id: string, ...children: Child[]): HTMLElement {
+  const el = createBlock(screen, id, 'card');
   for (const c of children) {
     if (c === null || c === undefined || c === false) continue;
     el.append(typeof c === 'string' ? document.createTextNode(c) : c);
@@ -105,6 +117,8 @@ export class Screens {
   private hovered: WeaponId | null = null;
   /** 每次換畫面就加一，讓舊大廳留下的滑鼠校正監聽器失效。 */
   private mountGen = 0;
+  /** 目前舞台的版面監聽（視窗大小、區塊高度變化時重排）；換畫面時停掉。 */
+  private unwatchStage: (() => void) | null = null;
 
   /** 換上新畫面；同一種畫面只是更新內容時不重播進場動畫。 */
   private mount(node: HTMLElement | null, dim = false, kind: string | null = null) {
@@ -112,8 +126,12 @@ export class Screens {
     if (kind !== 'lobby') this.hovered = null;
     this.mountGen++;
     this.current = node ? kind : null;
+    this.unwatchStage?.();
+    this.unwatchStage = null;
     this.root.replaceChildren(...(node ? [node] : []));
     this.root.classList.toggle('dim', dim);
+    // 標題、大廳、結算是舞台：放進文件之後才量得到區塊大小，由版面檔排好位置
+    if (node?.classList.contains('stage')) this.unwatchStage = watchStage(node, node.dataset.screen as LayoutScreen);
   }
 
   hide() {
@@ -147,22 +165,22 @@ export class Screens {
     codeInput.addEventListener('keydown', (e) => e.key === 'Enter' && join.click());
     nameInput.addEventListener('keydown', (e) => e.key === 'Enter' && (opts.room ? join : create).click());
 
-    const card = h(
-      'div',
-      { class: 'card title-screen' },
-      h('div', { class: 'logo' }, h('h1', {}, '綻放'), h('div', { class: 'en' }, 'BLOOM'), h('div', { class: 'tag' }, '一起把枯萎的大地，噴成一片花海。')),
-      h('label', {}, '暱稱'),
-      nameInput,
-      opts.room ? null : h('div', { class: 'row' }, create),
-      h('div', { class: 'divider' }, opts.room ? '朋友邀請你加入' : '或是加入朋友的房間'),
-      codeInput,
-      h('div', { class: 'row' }, join),
-      opts.room ? h('div', { class: 'row' }, h('button', { type: 'button', class: 'secondary small', onclick: () => !needName() && opts.onCreate(nameOf()) }, '改成自己建立房間')) : null,
-      howToPlay(),
-      h('div', { class: 'footer' }, '1–4 人線上合作・瀏覽器直接連線'),
-      h('div', { class: 'version' }, `v${APP_VERSION}`),
-    );
-    this.mount(card, false, 'title');
+    const stage = createStage('title', [
+      block('title', 'logo', h('div', { class: 'logo' }, h('h1', {}, '綻放'), h('div', { class: 'en' }, 'BLOOM'), h('div', { class: 'tag' }, '一起把枯萎的大地，噴成一片花海。'))),
+      block(
+        'title',
+        'entry',
+        h('label', {}, '暱稱'),
+        nameInput,
+        opts.room ? null : h('div', { class: 'row' }, create),
+        h('div', { class: 'divider' }, opts.room ? '朋友邀請你加入' : '或是加入朋友的房間'),
+        codeInput,
+        h('div', { class: 'row' }, join),
+        opts.room ? h('div', { class: 'row' }, h('button', { type: 'button', class: 'secondary small', onclick: () => !needName() && opts.onCreate(nameOf()) }, '改成自己建立房間')) : null,
+      ),
+      block('title', 'howto', howToPlay(), h('div', { class: 'footer' }, '1–4 人線上合作・瀏覽器直接連線'), h('div', { class: 'version' }, `v${APP_VERSION}`)),
+    ]);
+    this.mount(stage, false, 'title');
     (opts.room && opts.name ? join : nameInput).focus();
   }
 
@@ -204,7 +222,7 @@ export class Screens {
           'li',
           {},
           dot,
-          h('span', {}, p.name),
+          h('span', { class: 'pname' }, p.name),
           p.id === opts.selfId ? h('span', { class: 'you' }, '（你）') : null,
           p.id === opts.hostId ? h('span', { class: 'badge' }, '房主') : null,
           h('span', { class: 'pick' }, WEAPONS[p.weapon].name),
@@ -256,32 +274,35 @@ export class Screens {
         )
       : h(
           'div',
-          {},
+          { class: 'row guest-row' },
           h('div', { class: 'waiting' }, '等待房主開始遊戲…'),
-          h('div', { class: 'row' }, h('button', { type: 'button', class: 'secondary', onclick: opts.onLeave }, '離開房間')),
+          h('button', { type: 'button', class: 'secondary', onclick: opts.onLeave }, '離開房間'),
         );
     this.mount(
-      h(
-        'div',
-        { class: 'card wide lobby' },
-        h('h2', {}, '大廳'),
-        h(
-          'div',
-          { class: 'room-code' },
-          h('div', {}, h('div', { class: 'label' }, '房號（告訴朋友，或分享連結）'), h('div', { class: 'value' }, opts.code)),
+      createStage('lobby', [
+        block(
+          'lobby',
+          'room',
+          h('h2', {}, '大廳'),
           h(
             'div',
-            { class: 'actions' },
-            h('button', { type: 'button', class: 'secondary small', onclick: opts.onCopyCode }, '複製房號'),
-            h('button', { type: 'button', class: 'small', onclick: opts.onCopyLink }, '複製邀請連結'),
+            { class: 'room-code' },
+            h('div', {}, h('div', { class: 'label' }, '房號（告訴朋友，或分享連結）'), h('div', { class: 'value' }, opts.code)),
+            h(
+              'div',
+              { class: 'actions' },
+              h('button', { type: 'button', class: 'secondary small', onclick: opts.onCopyCode }, '複製房號'),
+              h('button', { type: 'button', class: 'small', onclick: opts.onCopyLink }, '複製邀請連結'),
+            ),
           ),
         ),
-        list,
-        h('div', { class: 'section-title' }, '選擇你的武器'),
-        h('div', { class: 'lobby-weapons' }, grid, panel.el),
-        actions,
-        howToPlay(),
-      ),
+        block('lobby', 'players', list),
+        block('lobby', 'weapons', h('div', { class: 'section-title' }, '選擇你的武器'), grid),
+        // 武器資訊面板：整個 weaponPanel() 的元素原樣放進區塊，不改它的內部結構
+        block('lobby', 'panel', panel.el),
+        block('lobby', 'actions', actions),
+        block('lobby', 'howto', howToPlay()),
+      ]),
       false,
       'lobby',
     );
@@ -357,25 +378,31 @@ export class Screens {
       );
     }
     this.mount(
-      h(
-        'div',
-        { class: 'card wide' },
-        h(
-          'div',
-          { class: 'result-head' },
-          h('p', { class: `verdict ${r.cleared ? 'win' : 'lose'}` }, r.cleared ? '大地綻放了！' : '還差一點點…'),
-          stars,
-          h('div', { class: 'coverage' }, '淨化率 ', h('b', {}, `${(r.coverage * 100).toFixed(1)}%`), r.cleared ? '' : '（過關需要 70%）'),
+      createStage('results', [
+        block(
+          'results',
+          'summary',
+          h(
+            'div',
+            { class: 'result-head' },
+            h('p', { class: `verdict ${r.cleared ? 'win' : 'lose'}` }, r.cleared ? '大地綻放了！' : '還差一點點…'),
+            stars,
+            h('div', { class: 'coverage' }, '淨化率 ', h('b', {}, `${(r.coverage * 100).toFixed(1)}%`), r.cleared ? '' : '（過關需要 70%）'),
+          ),
         ),
-        table,
-        opts.note ? h('div', { class: 'note' }, opts.note) : null,
-        h(
-          'div',
-          { class: 'row' },
-          h('button', { type: 'button', class: 'secondary', onclick: opts.onLeave }, '離開'),
-          h('button', { type: 'button', onclick: opts.onAgain }, opts.againLabel),
+        block('results', 'table', table),
+        block(
+          'results',
+          'actions',
+          opts.note ? h('div', { class: 'note' }, opts.note) : null,
+          h(
+            'div',
+            { class: 'row' },
+            h('button', { type: 'button', class: 'secondary', onclick: opts.onLeave }, '離開'),
+            h('button', { type: 'button', onclick: opts.onAgain }, opts.againLabel),
+          ),
         ),
-      ),
+      ]),
       true,
       'results',
     );

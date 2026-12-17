@@ -20,8 +20,17 @@ export interface Rect {
   h: number;
 }
 
-/** 參考畫面的高度：所有偏移與大小都以 1080 高的畫面為單位。 */
+/** 參考畫面：所有偏移與大小都以 1920×1080 的畫面為單位。 */
 export const REFERENCE_HEIGHT = 1080;
+export const REFERENCE_WIDTH = 1920;
+
+/**
+ * 參考畫面單位換成畫面像素的倍率：一般依「畫面高度 ÷ 1080」；
+ * 比 16:9 窄的畫面（例如 4:3）改依「畫面寬度 ÷ 1920」，整體再縮小一點，左右才不會擠到重疊。
+ */
+export function unitScale(screen: Size): number {
+  return Math.min(screen.height / REFERENCE_HEIGHT, screen.width / REFERENCE_WIDTH);
+}
 
 /** 錨點拆成水平、垂直兩軸：-1 = 靠左／上，0 = 置中，1 = 靠右／下。 */
 function axes(anchor: Anchor): { h: -1 | 0 | 1; v: -1 | 0 | 1 } {
@@ -44,11 +53,11 @@ function place(side: -1 | 0 | 1, offset: number, size: number, total: number): n
 
 /**
  * 把區塊設定換算成實際矩形（單位：畫面像素）。
- * - 偏移與大小都乘上「畫面高度 ÷ 1080」；縮放倍率只乘在大小上，所以調整縮放不會改變和錨點的邊距。
+ * - 偏移與大小都乘上 unitScale（一般是「畫面高度 ÷ 1080」，比 16:9 窄時改用「寬度 ÷ 1920」）；縮放倍率只乘在大小上，所以調整縮放不會改變和錨點的邊距。
  * - 偏移的正方向：錨點在左／上時往右／下，錨點在右／下時往左／上（都是往畫面內側）；置中的那一軸往右／下。
  */
 export function resolveBlock(config: BlockConfig, base: Size, screen: Size): Rect {
-  const k = screen.height / REFERENCE_HEIGHT;
+  const k = unitScale(screen);
   const w = base.width * k * config.scale;
   const h = base.height * k * config.scale;
   const { h: ah, v: av } = axes(config.anchor);
@@ -88,7 +97,7 @@ export function snapToAnchor(rect: Rect, screen: Size, scale: number): BlockConf
       best = anchor;
     }
   }
-  const k = screen.height / REFERENCE_HEIGHT;
+  const k = unitScale(screen);
   const { h, v } = axes(best);
   return {
     anchor: best,
@@ -98,8 +107,8 @@ export function snapToAnchor(rect: Rect, screen: Size, scale: number): BlockConf
   };
 }
 
-/** 有版面檔的畫面。之後標題、大廳、結算畫面的區塊也加進來。 */
-export type LayoutScreen = 'hud';
+/** 有版面檔的畫面：HUD（canvas）與標題、大廳、結算（DOM）。 */
+export type LayoutScreen = 'hud' | 'title' | 'lobby' | 'results';
 
 /** 版面檔的內容：畫面 → 區塊代號 → 區塊設定。任何一層、任何欄位都可以缺，缺的就用內建預設。 */
 export type LayoutFile = { [S in LayoutScreen]?: { [id: string]: Partial<BlockConfig> | undefined } };
@@ -115,7 +124,11 @@ export interface BlockDef {
   id: string;
   /** 顯示在調整頁的中文名稱。 */
   label: string;
-  /** 區塊在參考畫面（1080 高）下的原始大小；小地圖的高度依地圖長寬比而定，這裡是名義值。 */
+  /**
+   * 區塊在參考畫面（1080 高）下的原始大小。
+   * HUD：小地圖的高度依地圖長寬比而定，這裡是名義值。
+   * DOM 畫面：寬度是區塊實際的固定寬度，高度是內容撐出來的名義高度（實際高度執行時量測，這裡只供調整頁預覽與測試用）。
+   */
   width: number;
   height: number;
   /** 內建預設設定：版面檔缺這個區塊時使用，在 1920×1080 下重現原本 HUD 的位置。 */
@@ -138,7 +151,43 @@ export const HUD_BLOCKS: readonly BlockDef[] = [
   { id: 'banner', label: '提示橫幅', width: 800, height: 240, fallback: { anchor: 't', x: 0, y: 280, scale: 1 } },
 ];
 
-const BLOCKS_BY_SCREEN: { [S in LayoutScreen]: readonly BlockDef[] } = { hud: HUD_BLOCKS };
+/**
+ * 標題畫面的 3 個區塊（預設排成置中的一欄，寬 560）：
+ * 遊戲名稱與標語、暱稱輸入與建立／加入按鈕、玩法說明（含底下的人數說明與版本號）。
+ */
+export const TITLE_BLOCKS: readonly BlockDef[] = [
+  { id: 'logo', label: '遊戲名稱與標語', width: 560, height: 182, fallback: { anchor: 't', x: 0, y: 150, scale: 1 } },
+  { id: 'entry', label: '暱稱輸入與按鈕', width: 560, height: 347, fallback: { anchor: 't', x: 0, y: 348, scale: 1 } },
+  { id: 'howto', label: '玩法說明', width: 560, height: 213, fallback: { anchor: 't', x: 0, y: 711, scale: 1 } },
+];
+
+/**
+ * 大廳的 6 個區塊：左邊一欄是房號區、玩家列表、武器卡片區、按鈕列、玩法說明，
+ * 右邊是武器資訊面板（整個 weaponPanel() 的內容）。
+ */
+export const LOBBY_BLOCKS: readonly BlockDef[] = [
+  { id: 'room', label: '房號區', width: 480, height: 199, fallback: { anchor: 't', x: -488, y: 50, scale: 1 } },
+  { id: 'players', label: '玩家列表', width: 604, height: 146, fallback: { anchor: 't', x: 70, y: 50, scale: 1 } },
+  { id: 'weapons', label: '武器卡片區', width: 1100, height: 434, fallback: { anchor: 't', x: -178, y: 265, scale: 1 } },
+  { id: 'panel', label: '武器資訊面板', width: 340, height: 779, fallback: { anchor: 't', x: 558, y: 50, scale: 1 } },
+  { id: 'actions', label: '按鈕列', width: 1100, height: 93, fallback: { anchor: 't', x: -178, y: 715, scale: 1 } },
+  { id: 'howto', label: '玩法說明', width: 1100, height: 160, fallback: { anchor: 't', x: -178, y: 824, scale: 1 } },
+];
+
+/** 結算畫面的 3 個區塊（預設排成置中的一欄，寬 760）：星等與淨化率、玩家成績表、按鈕列（含提示文字）。 */
+export const RESULTS_BLOCKS: readonly BlockDef[] = [
+  { id: 'summary', label: '星等與淨化率', width: 760, height: 222, fallback: { anchor: 't', x: 0, y: 200, scale: 1 } },
+  { id: 'table', label: '玩家成績表', width: 760, height: 261, fallback: { anchor: 't', x: 0, y: 438, scale: 1 } },
+  { id: 'actions', label: '按鈕列', width: 760, height: 93, fallback: { anchor: 't', x: 0, y: 715, scale: 1 } },
+];
+
+/** 全部畫面的區塊代號表：畫面 → 區塊定義。調整頁就是從這裡列出所有可調整的區塊。 */
+export const SCREEN_BLOCKS: { [S in LayoutScreen]: readonly BlockDef[] } = {
+  hud: HUD_BLOCKS,
+  title: TITLE_BLOCKS,
+  lobby: LOBBY_BLOCKS,
+  results: RESULTS_BLOCKS,
+};
 
 function isFiniteNumber(v: unknown): v is number {
   return typeof v === 'number' && Number.isFinite(v);
@@ -149,7 +198,7 @@ function isFiniteNumber(v: unknown): v is number {
  * 數字不是有限值、縮放倍率不是正數）時，那個欄位用內建預設值，不會讓畫面壞掉。
  */
 export function getBlockConfig(file: LayoutFile, screen: LayoutScreen, id: string): BlockConfig {
-  const def = BLOCKS_BY_SCREEN[screen].find((b) => b.id === id);
+  const def = SCREEN_BLOCKS[screen].find((b) => b.id === id);
   if (!def) throw new Error(`未知的區塊：${screen}/${id}`);
   const fallback = def.fallback;
   const entry = file[screen]?.[id];
@@ -160,4 +209,9 @@ export function getBlockConfig(file: LayoutFile, screen: LayoutScreen, id: strin
     y: isFiniteNumber(entry.y) ? entry.y : fallback.y,
     scale: isFiniteNumber(entry.scale) && entry.scale > 0 ? entry.scale : fallback.scale,
   };
+}
+
+/** 區塊換成 CSS 定位所需的數字：左上角座標（像素）與縮放（相對於區塊原始寬度）。 */
+export function blockCss(rect: Rect, baseWidth: number): { left: number; top: number; scale: number } {
+  return { left: rect.x, top: rect.y, scale: baseWidth > 0 ? rect.w / baseWidth : 1 };
 }

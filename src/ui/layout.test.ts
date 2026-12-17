@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { getBlockConfig, HUD_BLOCKS, resolveBlock, snapToAnchor, type BlockConfig } from './layout';
+import { blockCss, getBlockConfig, HUD_BLOCKS, resolveBlock, SCREEN_BLOCKS, snapToAnchor, type BlockConfig, type LayoutScreen, type Rect } from './layout';
 import layoutFile from './layout.json';
 
 const BASE = { width: 200, height: 100 };
@@ -70,16 +70,16 @@ describe('版面換算', () => {
   it('區塊比畫面還大時，貼著錨點那一側對齊而不會跑到反方向', () => {
     const screen = { width: 400, height: 300 };
     const big = { width: 1000, height: 600 };
-    // 倍率 300/1080 = 0.27778，大小 277.7778×166.6667，比 400×300 小——改用大縮放倍率撐大
+    // 4:3 畫面依寬度縮放：倍率 400/1920 = 0.20833，大小 208.3333×125，比 400×300 小——改用大縮放倍率撐大
     const left = resolveBlock({ anchor: 'tl', x: 10, y: 10, scale: 10 }, big, screen);
-    expect(left.w).toBeCloseTo(2777.7778, 3);
+    expect(left.w).toBeCloseTo(2083.3333, 3);
     expect(left.x).toBe(0);
     expect(left.y).toBe(0);
     const right = resolveBlock({ anchor: 'br', x: 10, y: 10, scale: 10 }, big, screen);
-    expect(right.x).toBeCloseTo(400 - 2777.7778, 3); // 貼右邊，左側被裁掉
-    expect(right.y).toBeCloseTo(300 - 1666.6667, 3);
+    expect(right.x).toBeCloseTo(400 - 2083.3333, 3); // 貼右邊，左側被裁掉
+    expect(right.y).toBeCloseTo(300 - 1250, 3);
     const mid = resolveBlock({ anchor: 'c', x: 0, y: 0, scale: 10 }, big, screen);
-    expect(mid.x).toBeCloseTo((400 - 2777.7778) / 2, 3);
+    expect(mid.x).toBeCloseTo((400 - 2083.3333) / 2, 3);
   });
 });
 
@@ -181,5 +181,128 @@ describe('版面檔讀取', () => {
     for (const b of HUD_BLOCKS) {
       expect(getBlockConfig(layoutFile as never, 'hud', b.id)).toEqual(entries[b.id]);
     }
+  });
+});
+
+const SCREENS = Object.keys(SCREEN_BLOCKS) as LayoutScreen[];
+const DOM_SCREENS: LayoutScreen[] = ['title', 'lobby', 'results'];
+
+describe('區塊代號表', () => {
+  it('涵蓋 HUD、標題、大廳、結算四個畫面', () => {
+    expect(SCREENS.sort()).toEqual(['hud', 'lobby', 'results', 'title']);
+    expect(SCREEN_BLOCKS.hud).toBe(HUD_BLOCKS);
+  });
+
+  it('大廳有房號區、玩家列表、武器卡片區、武器資訊面板、按鈕列、玩法說明六個區塊', () => {
+    expect(SCREEN_BLOCKS.lobby.map((b) => b.id)).toEqual(['room', 'players', 'weapons', 'panel', 'actions', 'howto']);
+  });
+
+  it('每個畫面裡區塊代號不重複，每個區塊都有中文名稱、正的大小與合法的預設設定', () => {
+    for (const screen of SCREENS) {
+      const defs = SCREEN_BLOCKS[screen];
+      expect(new Set(defs.map((b) => b.id)).size).toBe(defs.length);
+      for (const b of defs) {
+        expect(b.label).toMatch(/[\u4e00-\u9fff]/);
+        expect(b.width).toBeGreaterThan(0);
+        expect(b.height).toBeGreaterThan(0);
+        expect(b.fallback.scale).toBeGreaterThan(0);
+        expect(getBlockConfig({}, screen, b.id)).toEqual(b.fallback);
+      }
+    }
+  });
+});
+
+describe('隨附的預設版面檔（每個畫面）', () => {
+  it('涵蓋標題、大廳、結算的每一個區塊，且每筆都合法、和內建預設一致', () => {
+    for (const screen of SCREENS) {
+      const entries = (layoutFile as Record<string, Record<string, BlockConfig>>)[screen];
+      expect(entries, `版面檔缺少 ${screen}`).toBeDefined();
+      expect(Object.keys(entries).sort()).toEqual(SCREEN_BLOCKS[screen].map((b) => b.id).sort());
+      for (const b of SCREEN_BLOCKS[screen]) {
+        expect(getBlockConfig(layoutFile as never, screen, b.id)).toEqual(entries[b.id]);
+        expect(entries[b.id]).toEqual(b.fallback);
+      }
+    }
+  });
+
+  it('版面檔缺了標題、大廳、結算的區塊時，各用內建預設值', () => {
+    for (const screen of DOM_SCREENS) {
+      for (const b of SCREEN_BLOCKS[screen]) {
+        expect(getBlockConfig({ [screen]: {} }, screen, b.id)).toEqual(b.fallback);
+      }
+    }
+  });
+
+  it('未知的區塊代號會丟錯，不會悄悄回傳壞掉的設定', () => {
+    expect(() => getBlockConfig({}, 'lobby', 'nope')).toThrow();
+  });
+
+  const overlaps = (a: Rect, b: Rect) => a.x < b.x + b.w - 0.5 && b.x < a.x + a.w - 0.5 && a.y < b.y + b.h - 0.5 && b.y < a.y + a.h - 0.5;
+
+  it.each([
+    [1920, 1080],
+    [1366, 768],
+    [1024, 768], // 4:3，比 16:9 窄
+    [1280, 1024], // 5:4
+    [2560, 1080], // 21:9 寬螢幕
+  ])('%i×%i 下標題、大廳、結算的每個區塊都在畫面內，彼此不重疊', (width, height) => {
+    for (const screen of DOM_SCREENS) {
+      const rects = SCREEN_BLOCKS[screen].map((b) => ({
+        id: b.id,
+        rect: resolveBlock(getBlockConfig(layoutFile as never, screen, b.id), b, { width, height }),
+      }));
+      for (const { id, rect } of rects) {
+        expect(rect.x, `${screen}/${id}`).toBeGreaterThanOrEqual(0);
+        expect(rect.y, `${screen}/${id}`).toBeGreaterThanOrEqual(0);
+        expect(rect.x + rect.w, `${screen}/${id}`).toBeLessThanOrEqual(width + 0.5);
+        expect(rect.y + rect.h, `${screen}/${id}`).toBeLessThanOrEqual(height + 0.5);
+      }
+      for (let i = 0; i < rects.length; i++) {
+        for (let j = i + 1; j < rects.length; j++) {
+          expect(overlaps(rects[i].rect, rects[j].rect), `${screen}/${rects[i].id} 與 ${rects[j].id} 重疊`).toBe(false);
+        }
+      }
+    }
+  });
+});
+
+describe('不同長寬比的畫面', () => {
+  it('比 16:9 窄的畫面改依寬度縮放：4:3 下黏右下角的區塊貼齊右下角，大小與邊距依寬度 ÷ 1920 縮放', () => {
+    const config: BlockConfig = { anchor: 'br', x: 20, y: 10, scale: 1 };
+    // 1024×768：高度倍率 0.71111、寬度倍率 0.53333，取較小的 0.53333
+    const r = resolveBlock(config, BASE, { width: 1024, height: 768 });
+    expect(r.w).toBeCloseTo(106.6667, 3);
+    expect(r.h).toBeCloseTo(53.3333, 3);
+    expect(r.x).toBeCloseTo(906.6667, 3); // 1024 - 106.6667 - 10.6667
+    expect(r.y).toBeCloseTo(709.3333, 3); // 768 - 53.3333 - 5.3333
+  });
+
+  it('4:3 下黏附的結果換算回去，和放開時的矩形一致', () => {
+    const screen = { width: 1024, height: 768 };
+    const rect: Rect = { x: 700, y: 40, w: 106.6667, h: 53.3333 };
+    const back = resolveBlock(snapToAnchor(rect, screen, 1), BASE, screen);
+    expect(back.x).toBeCloseTo(700, 3);
+    expect(back.y).toBeCloseTo(40, 3);
+  });
+
+  it('21:9 寬螢幕上，大廳整組仍然水平置中', () => {
+    const screen = { width: 2560, height: 1080 };
+    const rects = SCREEN_BLOCKS.lobby.map((b) => resolveBlock(getBlockConfig(layoutFile as never, 'lobby', b.id), b, screen));
+    const left = Math.min(...rects.map((r) => r.x));
+    const right = Math.max(...rects.map((r) => r.x + r.w));
+    expect((left + right) / 2).toBeCloseTo(1280, 0);
+  });
+});
+
+describe('區塊的 CSS 定位', () => {
+  it('位置換成左上角座標，縮放是「換算後寬度 ÷ 原始寬度」', () => {
+    const css = blockCss({ x: 100, y: 50, w: 284.4444, h: 100 }, 400);
+    expect(css.left).toBeCloseTo(100, 6);
+    expect(css.top).toBeCloseTo(50, 6);
+    expect(css.scale).toBeCloseTo(0.711111, 5);
+  });
+
+  it('原始寬度是 0 時縮放用 1，不會產生 NaN 或無限大', () => {
+    expect(blockCss({ x: 0, y: 0, w: 0, h: 0 }, 0).scale).toBe(1);
   });
 });

@@ -77,19 +77,68 @@ body {
   animation: none;
 }
 
-.card.wide {
-  width: min(760px, 100%);
-}
-
-.card.lobby {
-  width: min(1240px, 100%);
-}
-
 @keyframes pop {
   from {
     transform: translateY(12px) scale(0.97);
     opacity: 0;
   }
+}
+
+/* ── 舞台與區塊：標題、大廳、結算畫面 ──
+   舞台是全螢幕的容器；區塊絕對定位，寬度固定（參考畫面像素），位置與縮放由版面檔決定（見 stage.ts）。
+   區塊的 left / top / transform 都由程式寫入，所以進場動畫不能用 transform。 */
+#ui > .stage {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.block {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+  pointer-events: auto;
+  animation: fade-in 0.25s ease-out;
+}
+
+.stage.still .block {
+  animation: none;
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+/* 區塊自己帶卡片底色；區塊內第一個與最後一個元素不留外距，上下的留白由區塊的 padding 決定 */
+.block.card {
+  padding: 22px 30px;
+}
+
+.block > :first-child {
+  margin-top: 0;
+}
+
+.block > :last-child {
+  margin-bottom: 0;
+}
+
+/* 武器資訊面板區塊：裡面的 .weapon-panel 自己有底色與邊框，區塊只留較小的內距 */
+.block[data-block='panel'] {
+  padding: 12px;
+}
+
+/* 非房主的按鈕列：等待提示與離開按鈕排成一列，高度和房主的按鈕列一樣 */
+.guest-row {
+  align-items: center;
+}
+
+/* 玩家列表區塊：寬度有限，內距小一點讓兩欄放得下 */
+.block[data-block='players'] {
+  padding: 16px 18px;
 }
 
 .logo {
@@ -294,7 +343,12 @@ kbd {
 
 .room-code .actions {
   display: flex;
+  flex-direction: column;
   gap: 8px;
+}
+
+.room-code .actions button {
+  white-space: nowrap;
 }
 
 .players {
@@ -309,13 +363,23 @@ kbd {
 .players li {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   background: #fffdf6;
   border: 2px solid #eadbb8;
   border-radius: 14px;
-  padding: 10px 12px;
+  padding: 10px;
   font-weight: 800;
   min-height: 52px;
+}
+
+.players li span {
+  white-space: nowrap;
+}
+
+.players .pname {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .players li.empty {
@@ -521,12 +585,8 @@ table.stats .award {
   color: #a8987a;
 }
 
-/* 標題畫面右下角的版本號：低調的小字 */
-.card.title-screen {
-  position: relative;
-}
-
-.card .version {
+/* 標題畫面右下角的版本號：低調的小字（定位在最底下的玩法說明區塊裡） */
+.block .version {
   position: absolute;
   right: 14px;
   bottom: 8px;
@@ -553,38 +613,11 @@ table.stats .award {
   color: var(--ink-soft);
 }
 
-/* 武器卡片網格（左）＋武器資訊面板（右） */
-.lobby-weapons {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 320px;
-  gap: 14px;
-  align-items: start;
-}
-
+/* 武器卡片網格（武器資訊面板是另一個區塊） */
 .weapons {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(5, 1fr);
   gap: 8px;
-}
-
-@media (max-width: 1100px) {
-  .lobby-weapons {
-    grid-template-columns: minmax(0, 1fr) 270px;
-  }
-
-  .weapons {
-    grid-template-columns: repeat(3, 1fr);
-  }
-}
-
-@media (max-width: 860px) {
-  .lobby-weapons {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .weapons {
-    grid-template-columns: repeat(2, 1fr);
-  }
 }
 
 .weapon-card {
