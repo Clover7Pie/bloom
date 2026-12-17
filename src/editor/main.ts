@@ -8,6 +8,7 @@ import type { FieldInfo, FieldListing, SaveResult } from './backend';
 import { FIELD_SUBGROUPS } from './fieldDocs';
 import { checkDisplayValue } from './formats';
 import { createLayoutEditor, LAYOUT_TAB } from './layoutTab';
+import { createLiveAside } from './liveAside';
 import { createPublishControl } from './publishPanel';
 import './publishPanel.css';
 import { applyRuntimeEdit } from './runtimeConfig';
@@ -97,7 +98,13 @@ async function start(root: HTMLElement) {
   const tabsEl = el('div', 'ed-tabs');
   tabsEl.setAttribute('role', 'tablist');
   const bodyEl = el('div', 'ed-body');
-  root.replaceChildren(bar, tabsEl, bodyEl);
+  // 右側固定面板：吞吐量表格與示範預覽（liveAside.ts）；表單在左欄
+  const live = createLiveAside();
+  const column = el('div', 'ed-col');
+  column.append(tabsEl, bodyEl);
+  const main = el('div', 'ed-main');
+  main.append(column, live.el);
+  root.replaceChildren(bar, main);
 
   const dirty = () => edits.size > 0 || layoutEditor.dirtyCount() > 0;
 
@@ -213,6 +220,7 @@ async function start(root: HTMLElement) {
       if (n === original) edits.delete(key);
       else edits.set(key, n);
       applyRuntimeEdit(RUNTIME_ROOTS, fields, field.path, n); // 立即套用到記憶體裡的 CONFIG 與 WEAPONS（角度、頻率會換算）
+      live.valuesChanged(); // 重新計算吞吐量、重新開始示範
     }
     status = { text: '', kind: '' };
     syncSameKey(key, input);
@@ -232,6 +240,7 @@ async function start(root: HTMLElement) {
   }
 
   function renderBody() {
+    live.setTab(tab, tab === LAYOUT_TAB);
     if (tab === LAYOUT_TAB) {
       if (!layoutEditor.isMounted()) layoutEditor.mount(bodyEl);
       return;
@@ -261,6 +270,7 @@ async function start(root: HTMLElement) {
     edits.clear();
     invalid.clear();
     layoutEditor.discard();
+    live.valuesChanged();
     status = { text: '已放棄修改', kind: '' };
     renderBody();
     refreshChrome();
@@ -314,6 +324,10 @@ async function start(root: HTMLElement) {
     scrollTimer = window.setTimeout(persist, 150);
   });
   document.addEventListener('focusin', persist);
+  // 表單裡有焦點的欄位屬於某把武器時，預覽那把武器（在非武器分頁裡也適用）
+  bodyEl.addEventListener('focusin', (ev) => {
+    if (ev.target instanceof HTMLInputElement && ev.target.dataset.path) live.setFocus(ev.target.dataset.path);
+  });
 
   renderTabs();
   renderBody();

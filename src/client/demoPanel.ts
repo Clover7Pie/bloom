@@ -28,6 +28,8 @@ interface Lane {
 export interface DemoPanel {
   /** 換成另一把武器的示範（同一把就不動，示範繼續跑）。 */
   setWeapon(weapon: WeaponId): void;
+  /** 用目前的 CONFIG／WEAPONS 重建兩段示範並從頭開始（調整頁改了數值之後用；同一把武器也會重來）。 */
+  restart(): void;
   /** 立刻停止（通常不必呼叫：面板離開畫面會自己停）。 */
   dispose(): void;
 }
@@ -116,6 +118,9 @@ export function mountDemoPanel(panel: HTMLElement): DemoPanel {
     setWeapon(next) {
       if (next === weapon) return;
       weapon = next;
+      for (const lane of lanes) load(lane);
+    },
+    restart() {
       for (const lane of lanes) load(lane);
     },
     dispose,
