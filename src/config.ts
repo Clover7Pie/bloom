@@ -14,6 +14,7 @@ export const CONFIG = {
   clearThreshold: 0.7, // 過關門檻（淨化率）
   starThresholds: [0.7, 0.8, 0.9], // 1、2、3 星
   finalRushSeconds: 30, // 最後衝刺（配樂加速）
+  throughputTolerance: 0.25, // 平衡關卡：每把武器的淨化吞吐量必須在噴壺的 ±這個比例內，超出就測試失敗、不能部署
 
   // ── 地面 ──
   cellSize: 16,

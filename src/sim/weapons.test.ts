@@ -3,6 +3,7 @@ import { CONFIG, WEAPON_IDS, WEAPONS, type WeaponId } from '../config';
 import { applyRoot, applySlow, applyVuln, hurtPlayer } from './combat';
 import { PURIFIED, WITHERED } from './ground';
 import { makeMap } from './map';
+import { throughput } from './balance';
 import { addEnemy, createGame, step } from './sim';
 import { IDLE_INPUT, type GameState, type PlayerInput } from './types';
 
@@ -21,23 +22,6 @@ function openGame(weapon: WeaponId, opts: { width?: number; height?: number } = 
   const map = makeMap({ width: opts.width ?? 1600, height: opts.height ?? 800, spawn: { x: 200, y: 400, radius: 100 } });
   return createGame({ players: [{ id: 'a', name: '阿花', color: 0, weapon }], seed: 1, map });
 }
-
-/**
- * 淨化吞吐量：從滿水量開始，在空曠枯土上邊往右走、邊左右掃動瞄準、邊持續攻擊 6 秒，
- * 回傳淨化的格數。所有武器用同一套動作量測，才能互相比較。
- */
-function throughput(weapon: WeaponId): number {
-  const map = makeMap({ width: 3200, height: 1200, spawn: { x: 200, y: 600, radius: 0 } });
-  const s = createGame({ players: [{ id: 'a', name: '阿花', color: 0, weapon }], seed: 3, map });
-  const ticks = DT_TICKS(6);
-  for (let i = 0; i < ticks; i++) {
-    const t = i / CONFIG.tickRate;
-    const aim = Math.sin((t * Math.PI * 2) / 1.5) * 0.9;
-    step(s, { a: input({ mx: 1, aim, aimDist: 220, fire: true }) });
-  }
-  return s.ground.purifiedCount;
-}
-
 
 describe('選武器', () => {
   it('開局時每個玩家拿到自己選的武器，起始水量等於該武器的水量上限', () => {
@@ -1514,11 +1498,12 @@ describe('淨化吞吐量', () => {
     expect(WEAPON_IDS).toHaveLength(10);
   });
 
+  const tol = CONFIG.throughputTolerance;
   for (const w of WEAPON_IDS) {
-    it(`${w} 的淨化量在噴壺的 ±25% 內`, () => {
+    it(`${w} 的淨化量在噴壺的允許範圍內（±${Math.round(tol * 100)}%）`, () => {
       const n = throughput(w);
-      expect(n).toBeGreaterThanOrEqual(base * 0.75);
-      expect(n).toBeLessThanOrEqual(base * 1.25);
+      expect(n).toBeGreaterThanOrEqual(base * (1 - tol));
+      expect(n).toBeLessThanOrEqual(base * (1 + tol));
     });
   }
 });
