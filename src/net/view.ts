@@ -89,7 +89,7 @@ export interface View {
 }
 
 export type SessionPhase = 'connecting' | 'lobby' | 'playing' | 'results' | 'closed';
-export type CloseReason = 'host-left' | 'full' | 'in-game' | 'error';
+export type CloseReason = 'host-left' | 'full' | 'in-game' | 'version' | 'error';
 
 /** 介面層只透過這個介面操作連線，不管自己是房主還是客戶端。 */
 export interface GameSession {

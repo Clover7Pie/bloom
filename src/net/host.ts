@@ -1,9 +1,10 @@
 // 房主會話：管理大廳、跑權威模擬、送快照給所有客戶端。
+import { APP_VERSION } from '../version';
 import { CONFIG, DEFAULT_WEAPON, isWeaponId, type WeaponId } from '../config';
 import { createGame, step } from '../sim/sim';
 import { summonMaxHp } from '../sim/weapons';
 import { IDLE_INPUT, type GameEvent, type GameState, type MatchResult, type PlayerInput, type PlayerSlot, type Projectile } from '../sim/types';
-import { encodeCellDiff, round1, sanitizeInput, type HostMsg, type Snapshot } from './protocol';
+import { encodeCellDiff, round1, sanitizeInput, type HostMsg, type RejectReason, type Snapshot } from './protocol';
 import type { HostEndpoint, Link } from './transport';
 import type { GameSession, SessionPhase, View } from './view';
 
@@ -40,7 +41,7 @@ export class HostSession implements GameSession {
   constructor(
     private endpoint: HostEndpoint,
     hostName: string,
-    private opts: { seed?: number } = {},
+    private opts: { seed?: number; /** 房主自己的版本號（預設用建置時注入的版本）；測試用來模擬版本不同。 */ version?: string } = {},
   ) {
     this.lobby = [{ id: HOST_ID, name: hostName, color: 0, weapon: DEFAULT_WEAPON }];
     endpoint.onLink((link) => this.accept(link));
@@ -56,9 +57,11 @@ export class HostSession implements GameSession {
   /** 客戶端的訊息不可信：先檢查格式再使用。 */
   private receive(r: Remote, raw: unknown) {
     if (!raw || typeof raw !== 'object') return;
-    const msg = raw as { t?: unknown; name?: unknown; i?: unknown; w?: unknown };
+    const msg = raw as { t?: unknown; name?: unknown; i?: unknown; w?: unknown; v?: unknown };
     if (msg.t === 'hello') {
       if (r.id) return;
+      // 版本不同時雙方的移動預測數值不一致，所以先比對版本再看房間狀態
+      if (msg.v !== this.version) return this.reject(r, 'version');
       if (this.phase !== 'lobby') return this.reject(r, 'in-game');
       if (this.lobby.length >= CONFIG.maxPlayers) return this.reject(r, 'full');
       r.id = `c${this.nextClient++}`;
@@ -93,8 +96,12 @@ export class HostSession implements GameSession {
     this.broadcastLobby();
   }
 
-  private reject(r: Remote, reason: 'full' | 'in-game') {
-    this.sendTo(r, { t: 'reject', reason });
+  private get version(): string {
+    return this.opts.version ?? APP_VERSION;
+  }
+
+  private reject(r: Remote, reason: RejectReason) {
+    this.sendTo(r, reason === 'version' ? { t: 'reject', reason, hostVersion: this.version } : { t: 'reject', reason });
     this.remotes = this.remotes.filter((x) => x !== r);
     // 稍等再關，讓拒絕訊息有時間送達（客戶端收到後也會自己關閉）
     setTimeout(() => r.link.close(), 1000);

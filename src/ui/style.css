@@ -521,6 +521,20 @@ table.stats .award {
   color: #a8987a;
 }
 
+/* 標題畫面右下角的版本號：低調的小字 */
+.card.title-screen {
+  position: relative;
+}
+
+.card .version {
+  position: absolute;
+  right: 14px;
+  bottom: 8px;
+  font-size: 11px;
+  color: #c0b294;
+  user-select: none;
+}
+
 /* ── 大廳：武器選擇 ── */
 
 .players .pick {

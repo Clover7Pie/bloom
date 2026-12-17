@@ -10,6 +10,7 @@ import { hostRoom, joinRoom, PeerError } from './net/peerTransport';
 import { parseRoomInput } from './net/protocol';
 import type { CloseReason, GameSession, SessionPhase, ViewPlayer } from './net/view';
 import { Screens } from './ui/screens';
+import { APP_VERSION } from './version';
 
 const TICK_MS = 1000 / CONFIG.tickRate;
 
@@ -31,12 +32,20 @@ let lastSelf: ViewPlayer | null = null;
 let wasSubmerged = false;
 let rushShown = false;
 
-const CLOSE_TEXT: Record<CloseReason, string> = {
+const CLOSE_TEXT: Record<Exclude<CloseReason, 'version'>, string> = {
   'host-left': '房主已離開，回到主選單。',
   full: '房間已滿（最多 4 人）。',
   'in-game': '這個房間正在遊戲中，請等下一場再加入。',
   error: '連線中斷了。',
 };
+
+/** 連線關閉後要在標題畫面顯示的提示。 */
+function closeText(s: GameSession): string {
+  const reason = s.closedReason ?? 'error';
+  if (reason !== 'version') return CLOSE_TEXT[reason];
+  const hostVersion = s instanceof ClientSession ? s.hostVersion : null;
+  return `房主的版本是 v${hostVersion ?? '?'}，你的是 v${APP_VERSION}，請重新整理頁面。`;
+}
 
 function urlRoom(): string | null {
   return parseRoomInput(new URLSearchParams(location.search).get('room') ?? '');
@@ -163,7 +172,7 @@ function sync() {
   lastPhase = phase;
 
   if (phase === 'closed') {
-    showTitle(CLOSE_TEXT[s.closedReason ?? 'error']);
+    showTitle(closeText(s));
     return;
   }
   if (phase === 'connecting') {

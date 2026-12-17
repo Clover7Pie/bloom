@@ -2,6 +2,7 @@
 import { PLAYER_COLORS } from '../client/art';
 import { WEAPON_IDS, WEAPONS, type WeaponId } from '../config';
 import type { MatchResult, PlayerSlot } from '../sim/types';
+import { APP_VERSION } from '../version';
 
 type Child = Node | string | null | undefined | false;
 
@@ -91,7 +92,7 @@ export class Screens {
 
     const card = h(
       'div',
-      { class: 'card' },
+      { class: 'card title-screen' },
       h('div', { class: 'logo' }, h('h1', {}, '綻放'), h('div', { class: 'en' }, 'BLOOM'), h('div', { class: 'tag' }, '一起把枯萎的大地，噴成一片花海。')),
       h('label', {}, '暱稱'),
       nameInput,
@@ -102,6 +103,7 @@ export class Screens {
       opts.room ? h('div', { class: 'row' }, h('button', { type: 'button', class: 'secondary small', onclick: () => !needName() && opts.onCreate(nameOf()) }, '改成自己建立房間')) : null,
       howToPlay(),
       h('div', { class: 'footer' }, '1–4 人線上合作・瀏覽器直接連線'),
+      h('div', { class: 'version' }, `v${APP_VERSION}`),
     );
     this.mount(card, false, 'title');
     (opts.room && opts.name ? join : nameInput).focus();
