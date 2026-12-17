@@ -98,11 +98,14 @@ export class Screens {
   private current: string | null = null;
   /** 大廳裡滑鼠停著的武器卡片。大廳每次重繪都重建 DOM，所以狀態放在這裡而不是 DOM 上。 */
   private hovered: WeaponId | null = null;
+  /** 每次換畫面就加一，讓舊大廳留下的滑鼠校正監聽器失效。 */
+  private mountGen = 0;
 
   /** 換上新畫面；同一種畫面只是更新內容時不重播進場動畫。 */
   private mount(node: HTMLElement | null, dim = false, kind: string | null = null) {
     if (node && kind && kind === this.current) node.classList.add('still');
     if (kind !== 'lobby') this.hovered = null;
+    this.mountGen++;
     this.current = node ? kind : null;
     this.root.replaceChildren(...(node ? [node] : []));
     this.root.classList.toggle('dim', dim);
@@ -235,7 +238,8 @@ export class Screens {
       cards.set(id, card);
       grid.append(card);
     }
-    // 重繪前滑鼠若停在某張卡片上，沿用那個預覽；mount 之後再用 :hover 校正（舊 DOM 被換掉時不會收到 mouseleave）
+    // 重繪前滑鼠若停在某張卡片上，沿用那個預覽；重繪後滑鼠第一次移動時再校正
+    // （舊 DOM 被換掉時不會收到 mouseleave；剛插入的元素也還沒有 :hover 狀態，不能立刻用它判斷）
     panel.show(this.hovered ?? mine ?? WEAPON_IDS[0]);
     const actions = opts.isHost
       ? h(
@@ -275,8 +279,17 @@ export class Screens {
       false,
       'lobby',
     );
-    const under = WEAPON_IDS.find((id) => cards.get(id)?.matches(':hover')) ?? null;
-    if (under !== this.hovered) preview(under);
+    const gen = this.mountGen;
+    document.addEventListener(
+      'pointermove',
+      (e) => {
+        if (gen !== this.mountGen) return; // 這之後又重繪或換了畫面
+        const el = e.target instanceof Element ? e.target.closest('.weapon-card') : null;
+        const under = WEAPON_IDS.find((id) => cards.get(id) === el) ?? null;
+        if (under !== this.hovered) preview(under);
+      },
+      { once: true },
+    );
   }
 
   results(opts: {
