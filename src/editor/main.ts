@@ -5,6 +5,7 @@
 import { CONFIG } from '../config';
 import { API_BASE } from './api';
 import type { FieldInfo, FieldListing, SaveResult } from './backend';
+import { createLayoutEditor, LAYOUT_TAB } from './layoutTab';
 import { setRuntimeValue } from './runtimeConfig';
 
 const SESSION_KEY = 'bloom-editor-session';
@@ -47,6 +48,7 @@ async function start(root: HTMLElement) {
   }
 
   const fields = listing.fields;
+  const layoutEditor = await createLayoutEditor(() => refreshChrome()); // 「UI 版面」分頁（layoutTab.ts）
   const groups = [...listing.groups, ...(fields.some((f) => groupOf(f) === FALLBACK_GROUP) ? [FALLBACK_GROUP] : [])];
   /** 上次儲存的值（= 設定檔裡的值） */
   const baseline = new Map<string, number>();
@@ -57,7 +59,8 @@ async function start(root: HTMLElement) {
   const invalid = new Set<string>();
 
   const session = loadSession();
-  let tab = session.tab && groups.includes(session.tab) ? session.tab : groups[0];
+  const tabNames = [...groups, LAYOUT_TAB];
+  let tab = session.tab && tabNames.includes(session.tab) ? session.tab : groups[0];
   let status: { text: string; kind: '' | 'dirty' | 'error' } = { text: '', kind: '' };
   let saving = false;
 
@@ -72,7 +75,7 @@ async function start(root: HTMLElement) {
   const bodyEl = el('div', 'ed-body');
   root.replaceChildren(bar, tabsEl, bodyEl);
 
-  const dirty = () => edits.size > 0;
+  const dirty = () => edits.size > 0 || layoutEditor.dirtyCount() > 0;
 
   function persist() {
     const active = document.activeElement;
@@ -85,13 +88,16 @@ async function start(root: HTMLElement) {
     saveBtn.disabled = saving || !dirty() || invalid.size > 0;
     discardBtn.disabled = saving || (!dirty() && invalid.size === 0);
     if (invalid.size > 0) status = { text: '有欄位不是合法的數字，請先修正', kind: 'error' };
-    else if (dirty()) status = { text: `有 ${edits.size} 個欄位改過、還沒儲存`, kind: 'dirty' };
+    else if (dirty()) {
+      const parts = [edits.size > 0 ? `${edits.size} 個欄位` : '', layoutEditor.dirtyCount() > 0 ? `${layoutEditor.dirtyCount()} 個版面區塊` : ''].filter(Boolean);
+      status = { text: `有 ${parts.join('、')}改過、還沒儲存`, kind: 'dirty' };
+    }
     else if (status.kind !== '') status = { text: '', kind: '' };
     statusEl.textContent = status.text;
     statusEl.className = `ed-status ${status.kind}`;
     for (const btn of tabsEl.querySelectorAll<HTMLButtonElement>('.ed-tab')) {
       const group = btn.dataset.group as string;
-      const n = fields.filter((f) => groupOf(f) === group && edits.has(f.path)).length;
+      const n = group === LAYOUT_TAB ? layoutEditor.dirtyCount() : fields.filter((f) => groupOf(f) === group && edits.has(f.path)).length;
       btn.querySelector('.count')?.remove();
       if (n > 0) btn.append(el('span', 'count', String(n)));
     }
@@ -99,7 +105,7 @@ async function start(root: HTMLElement) {
 
   function renderTabs() {
     tabsEl.replaceChildren(
-      ...groups.map((group) => {
+      ...tabNames.map((group) => {
         const btn = el('button', 'ed-tab', group);
         btn.dataset.group = group;
         btn.setAttribute('role', 'tab');
@@ -178,6 +184,11 @@ async function start(root: HTMLElement) {
   }
 
   function renderBody() {
+    if (tab === LAYOUT_TAB) {
+      if (!layoutEditor.isMounted()) layoutEditor.mount(bodyEl);
+      return;
+    }
+    layoutEditor.unmount();
     const inGroup = fields.filter((f) => groupOf(f) === tab);
     const children: HTMLElement[] = [];
     if (tab === '技術') {
@@ -193,6 +204,7 @@ async function start(root: HTMLElement) {
     for (const path of new Set([...edits.keys(), ...invalid])) setRuntimeValue(CONFIG, path, baseline.get(path) as number);
     edits.clear();
     invalid.clear();
+    layoutEditor.discard();
     status = { text: '已放棄修改', kind: '' };
     renderBody();
     refreshChrome();
@@ -207,6 +219,8 @@ async function start(root: HTMLElement) {
     // 以送出當下的修改為準：等回應期間又改的欄位，維持「未儲存」
     const sent = new Map(edits);
     try {
+      const layoutResult = await layoutEditor.save(); // 先存版面：存數值會讓調整頁自己重新載入
+      if (!layoutResult.ok) throw new Error(`版面檔：${layoutResult.error}`);
       const res = await fetch(`${API_BASE}/save`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -222,7 +236,8 @@ async function start(root: HTMLElement) {
         const count = result.changed.length;
         renderBody();
         refreshChrome();
-        status = { text: `已儲存 ${count} 個欄位；開著的遊戲分頁會自動重新載入`, kind: '' };
+        const layoutNote = layoutResult.count > 0 ? `、${layoutResult.count} 個版面區塊` : '';
+        status = { text: `已儲存 ${count} 個欄位${layoutNote}；開著的遊戲分頁會自動重新載入`, kind: '' };
         statusEl.textContent = status.text;
         statusEl.className = 'ed-status';
       } else {

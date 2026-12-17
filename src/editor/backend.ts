@@ -4,6 +4,7 @@
 import { API_BASE, parseFieldPath } from './api';
 import { findNode, listLeaves, replaceValue } from './configSource';
 import { FIELD_DOCS, FIELD_GROUPS, type FieldDoc } from './fieldDocs';
+import { createLayoutRoutes } from './layoutBackend';
 
 /** 唯一允許寫入的檔案（相對於專案根目錄）。 */
 export const CONFIG_FILE = 'src/config.ts';
@@ -147,12 +148,16 @@ export function createEditorBackend(deps: EditorDeps, docs: Readonly<Record<stri
     return { ok: true, changed };
   }
 
+  const handleLayoutRequest = createLayoutRoutes(deps, serialized); // 版面檔的路由（layoutBackend.ts）
+
   /** HTTP 介面：把「方法＋路徑＋已解析的 JSON」換成「狀態碼＋JSON」，Vite 外掛只負責收發。 */
   async function handleRequest(req: ApiRequest): Promise<ApiResponse> {
     if (!isTrustedRequest(req.headers)) {
       return { status: 403, body: { ok: false, error: '只接受本機調整頁送出的請求' } };
     }
     try {
+      const layoutResponse = await handleLayoutRequest(req);
+      if (layoutResponse) return layoutResponse;
       if (req.method === 'GET' && req.path === `${API_BASE}/fields`) {
         return { status: 200, body: await listFields() };
       }

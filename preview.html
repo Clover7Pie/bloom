@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>綻放 Bloom：版面預覽（開發用）</title>
+    <!-- 調整頁「UI 版面」分頁用 iframe 載入這一頁，用假資料跑遊戲真正的畫面程式。
+         和 editor.html 一樣只存在於開發伺服器；正式建置只以 index.html 為入口，不會包含這一頁。 -->
+    <link rel="stylesheet" href="/src/ui/style.css" />
+  </head>
+  <body>
+    <canvas id="game"></canvas>
+    <div id="ui"></div>
+    <div id="toast" role="status" aria-live="polite"></div>
+    <script type="module" src="/src/editor/preview.ts"></script>
+  </body>
+</html>
