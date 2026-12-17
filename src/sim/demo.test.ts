@@ -370,15 +370,20 @@ describe('澆花水管的主武器示範', () => {
     expect(killedCount(events)).toBeGreaterThan(0);
   });
 
-  it('瞄準方向突然轉向時，水柱會慢半拍：瞄準已經轉過去，水柱還在半路', () => {
+  it('瞄準方向突然轉向時，水柱會慢半拍：瞄準一轉過去，水柱落後很多，之後才慢慢追上', () => {
     const demo = createDemo('hose', 'fire')!;
-    let maxLag = 0;
-    while (!demo.finished) {
-      demo.step();
-      const p = demo.game.players[0];
-      maxLag = Math.max(maxLag, Math.abs(p.aim - p.beamAim));
-    }
-    expect(maxLag).toBeGreaterThan(0.5); // 弧度
+    const p = demo.game.players[0];
+    const lag = () => Math.abs(p.aim - p.beamAim);
+    const tick = () => demo.step();
+    // 推進到瞄準剛被甩到另一側的那一格（腳本把瞄準從 -0.6 甩到 +0.6，差 1.2 弧度）
+    tick();
+    const firstAim = p.aim;
+    while (p.aim === firstAim) tick();
+    expect(lag()).toBeGreaterThan(0.9); // 剛轉過去：水柱幾乎還在原處
+    for (let i = 0; i < 3; i++) tick(); // 0.1 秒後
+    expect(lag()).toBeGreaterThan(0.4); // 水柱追了一段，但還沒追上
+    for (let i = 0; i < 15; i++) tick(); // 0.5 秒後
+    expect(lag()).toBeLessThan(0.01); // 最後還是追上了
   });
 });
 
@@ -485,19 +490,20 @@ describe('霧化噴頭的主武器示範', () => {
     expect(killedCount(events)).toBeGreaterThan(0);
   });
 
-  it('水霧是寬扇形：同時打到玩家兩側（偏離瞄準方向很多）的怪物', () => {
+  it('水霧是寬扇形：離玩家有一段距離、偏離瞄準線超過 0.3 弧度的怪物也會被打到', () => {
     const demo = createDemo('mister', 'fire')!;
     const p = demo.game.players[0];
-    const hitAngles = new Set<number>();
+    let widest = 0;
     while (!demo.finished) {
       demo.step();
       for (const e of demo.drainEvents()) {
-        if (e.type !== 'enemyHit') continue;
-        const off = Math.atan2(e.y - p.y, e.x - p.x) - p.aim;
-        hitAngles.add(Math.sign(off));
+        if (e.type !== 'enemyHit' || Math.hypot(e.x - p.x, e.y - p.y) < 60) continue; // 貼身的怪物身體很寬，看角度不準，只看遠一點的
+        let off = Math.atan2(e.y - p.y, e.x - p.x) - p.aim;
+        off = Math.atan2(Math.sin(off), Math.cos(off)); // 正規化到 [-π, π]
+        widest = Math.max(widest, Math.abs(off));
       }
     }
-    expect(hitAngles.has(1) && hitAngles.has(-1)).toBe(true); // 瞄準線的兩邊都打到過
+    expect(widest).toBeGreaterThan(0.3);
   });
 });
 
