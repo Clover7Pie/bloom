@@ -1,5 +1,6 @@
 // DOM 介面：標題、連線中、大廳、結算。玩家名稱一律用 textContent，避免 HTML 注入。
 import { PLAYER_COLORS } from '../client/art';
+import { mountDemoPanel } from '../client/demoPanel';
 import { ABILITIES, ABILITY_IDS, WEAPON_IDS, WEAPONS, type WeaponId } from '../config';
 import type { MatchResult, PlayerSlot } from '../sim/types';
 import { APP_VERSION } from '../version';
@@ -63,9 +64,12 @@ function weaponPanel(): { el: HTMLElement; show: (id: WeaponId) => void } {
     h('div', { class: `weapon-demo weapon-demo-${kind}`, 'data-demo': kind }, h('div', { class: 'weapon-demo-title' }, title), h('div', { class: 'weapon-demo-stage' }));
   const el = h('aside', { class: 'weapon-panel' }, info, demo('fire', '主武器'), demo('ult', '大絕'));
 
+  const demos = mountDemoPanel(el); // 兩段示範：面板離開畫面（換畫面、開局）後會自己停止
+
   const show = (id: WeaponId) => {
     const w = WEAPONS[id];
     el.dataset.weapon = id;
+    demos.setWeapon(id);
     const bars = h('div', { class: 'abilities' });
     for (const a of ABILITY_IDS) {
       const cells = h('span', { class: 'cells' });
