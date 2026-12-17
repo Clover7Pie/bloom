@@ -1,4 +1,5 @@
 // 客戶端會話：送輸入給房主、接收快照；自己的角色用預測，其他角色用內插。
+import { APP_VERSION } from '../version';
 import { CONFIG, type WeaponId } from '../config';
 import type { Ground } from '../sim/ground';
 import { advanceBuff, movePlayer, speedMulOf, stepDash, type Circle, type Mover } from '../sim/movement';
@@ -25,6 +26,8 @@ export class ClientSession implements GameSession {
   selfId: string | null = null;
   result: MatchResult | null = null;
   closedReason: CloseReason | null = null;
+  /** 被拒絕的原因是版本不同時，房主的版本號。 */
+  hostVersion: string | null = null;
   onChange: (() => void) | null = null;
   /** 每收到一個快照就呼叫（除錯與測試用）。 */
   onSnapshot: ((s: Snapshot) => void) | null = null;
@@ -52,10 +55,12 @@ export class ClientSession implements GameSession {
     name: string,
     private clock: () => number = () => performance.now(),
     weapon?: WeaponId,
+    /** 自己的版本號（預設用建置時注入的版本）；測試用來模擬版本不同。 */
+    version: string = APP_VERSION,
   ) {
     link.onMessage((m) => this.receive(m as HostMsg));
     link.onClose(() => this.closed(this.closedReason ?? 'host-left'));
-    link.send({ t: 'hello', name, w: weapon });
+    link.send({ t: 'hello', name, v: version, w: weapon });
   }
 
   /** 在大廳選武器；房主確認後會隨大廳名單廣播回來。 */
@@ -110,6 +115,7 @@ export class ClientSession implements GameSession {
         this.selfId = msg.you;
         break;
       case 'reject':
+        if (msg.reason === 'version') this.hostVersion = msg.hostVersion;
         this.closedReason = msg.reason;
         this.closed(msg.reason);
         this.link.close();

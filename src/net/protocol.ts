@@ -170,13 +170,15 @@ export interface Snapshot {
   ev: GameEvent[];
 }
 
-export type RejectReason = 'full' | 'in-game';
+export type RejectReason = 'full' | 'in-game' | 'version';
 
-export type ClientMsg = { t: 'hello'; name: string; w?: WeaponId } | { t: 'input'; i: PlayerInput } | { t: 'pick'; w: WeaponId };
+/** hello 的 v 是客戶端的版本號；房主比對不同就拒絕。 */
+export type ClientMsg = { t: 'hello'; name: string; v: string; w?: WeaponId } | { t: 'input'; i: PlayerInput } | { t: 'pick'; w: WeaponId };
 
 export type HostMsg =
   | { t: 'welcome'; you: string }
-  | { t: 'reject'; reason: RejectReason }
+  | { t: 'reject'; reason: Exclude<RejectReason, 'version'> }
+  | { t: 'reject'; reason: 'version'; hostVersion: string } // 版本不同：帶上房主的版本號
   | { t: 'lobby'; players: PlayerSlot[]; open: boolean } // open = 房主在大廳（可以準備下一場）
   | { t: 'start'; seed: number; players: PlayerSlot[] }
   | { t: 'snap'; s: Snapshot }

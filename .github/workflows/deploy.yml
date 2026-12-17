@@ -1,9 +1,16 @@
-# 推送到 main 時：跑測試 → 建置 → 部署到 GitHub Pages。測試沒過就不部署。
+# 推送到 main 時：檢查版本標籤 → 跑測試 → 建置 → 部署到 GitHub Pages → 打上版本標籤。
+# 版本號（package.json 的 version）已經有標籤、或測試沒過，就不部署。
+# 只動到文件（*.md、.scratch/、docs/）的 push 不會觸發。
+# 注意：這也會略過只改 CHANGELOG.md 的 push；發布新版本時一定同時改到 package.json，所以不受影響。
 name: Deploy to GitHub Pages
 
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - '**.md'
+      - '.scratch/**'
+      - 'docs/**'
   workflow_dispatch:
 
 permissions:
@@ -20,6 +27,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # 連同標籤一起取出，下一步要檢查版本標籤
+      - name: 檢查版本號是否已部署過
+        run: |
+          version=$(jq -r .version package.json)
+          if git rev-parse -q --verify "refs/tags/v${version}" > /dev/null; then
+            echo "::error::版本號沒有更新：標籤 v${version} 已經存在，請先更新 package.json 的 version。"
+            exit 1
+          fi
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -40,3 +56,17 @@ jobs:
     steps:
       - id: deployment
         uses: actions/deploy-pages@v4
+
+  # 部署成功後，用 package.json 的版本號打上標籤並推送（只有這個 job 需要寫入權限）
+  tag:
+    needs: deploy
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: 建立並推送版本標籤
+        run: |
+          version=$(jq -r .version package.json)
+          git tag "v${version}"
+          git push origin "refs/tags/v${version}"
