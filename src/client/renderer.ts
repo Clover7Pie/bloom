@@ -73,22 +73,58 @@ export class Renderer {
   /** 滑鼠在世界座標的位置（畫指向型攻擊的預覽用）；null = 不畫。 */
   aimWorld: { x: number; y: number } | null = null;
 
-  constructor(readonly canvas: HTMLCanvasElement) {
+  /** 固定的畫面大小與世界縮放；null = 跟隨視窗（正式遊戲）。 */
+  private fixed: { width: number; height: number; scale: number } | null = null;
+  /** 固定的鏡頭中心；null = 跟隨 selfId 的玩家。 */
+  private fixedCam: { x: number; y: number } | null = null;
+  private onResize = () => this.resize();
+
+  /**
+   * 預設畫滿整個視窗、跟著視窗大小改變、鏡頭跟著自己（正式遊戲）。
+   * 要畫在任意大小的 canvas 上（例如大廳的武器示範），傳 viewport 與 camera 由外部指定。
+   */
+  constructor(
+    readonly canvas: HTMLCanvasElement,
+    opts: { viewport?: { width: number; height: number; scale: number }; camera?: { x: number; y: number } } = {},
+  ) {
     this.ctx = canvas.getContext('2d')!;
+    this.fixed = opts.viewport ?? null;
+    this.fixedCam = opts.camera ?? null;
     this.resize();
-    window.addEventListener('resize', () => this.resize());
+    if (!this.fixed) window.addEventListener('resize', this.onResize);
+  }
+
+  /** 改成固定的畫面大小（CSS 像素）與世界縮放（1 世界像素 = scale CSS 像素），不再跟隨視窗。 */
+  setViewport(width: number, height: number, scale: number) {
+    if (!this.fixed) window.removeEventListener('resize', this.onResize);
+    this.fixed = { width, height, scale };
+    this.resize();
+  }
+
+  /** 把鏡頭固定在世界座標 (x, y)；傳 null 則回到跟隨 selfId 的玩家。 */
+  setCamera(center: { x: number; y: number } | null) {
+    this.fixedCam = center;
+    if (center) {
+      this.camX = center.x;
+      this.camY = center.y;
+    }
+  }
+
+  /** 不再使用時呼叫：移除視窗監聽。 */
+  dispose() {
+    window.removeEventListener('resize', this.onResize);
   }
 
   resize() {
     this.dpr = Math.min(2, window.devicePixelRatio || 1);
-    this.cssW = window.innerWidth;
-    this.cssH = window.innerHeight;
+    this.cssW = this.fixed ? this.fixed.width : window.innerWidth;
+    this.cssH = this.fixed ? this.fixed.height : window.innerHeight;
     this.canvas.width = Math.round(this.cssW * this.dpr);
     this.canvas.height = Math.round(this.cssH * this.dpr);
     this.canvas.style.width = `${this.cssW}px`;
     this.canvas.style.height = `${this.cssH}px`;
     // 至少看得到 1100 x 680 的世界範圍
-    this.scale = Math.min(this.cssW / 1100, this.cssH / 680);
+    this.scale = this.fixed ? this.fixed.scale : Math.min(this.cssW / 1100, this.cssH / 680);
   }
 
   get width() {
@@ -118,7 +154,10 @@ export class Renderer {
     this.bands = [];
     this.lastEnemyPos.clear();
     const self = view.players.find((p) => p.id === view.selfId);
-    if (self) {
+    if (this.fixedCam) {
+      this.camX = this.fixedCam.x;
+      this.camY = this.fixedCam.y;
+    } else if (self) {
       this.camX = self.x;
       this.camY = self.y;
     }
@@ -451,9 +490,12 @@ export class Renderer {
     for (const i of this.dirty) this.drawCell(i);
     this.dirty.clear();
 
-    // 攝影機跟著自己
+    // 攝影機：固定在指定位置，或跟著自己
     const self = view.players.find((p) => p.id === view.selfId);
-    if (self) {
+    if (this.fixedCam) {
+      this.camX = this.fixedCam.x;
+      this.camY = this.fixedCam.y;
+    } else if (self) {
       const k = 1 - Math.exp(-dt * 10);
       this.camX += (self.x - this.camX) * k;
       this.camY += (self.y - this.camY) * k;

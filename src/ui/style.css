@@ -831,3 +831,21 @@ table.stats .award {
   width: 100%;
   height: 100%;
 }
+
+/* 武器示範：有示範時畫布撐滿舞台；沒有腳本的武器顯示佔位文字 */
+.weapon-demo-stage.has-demo {
+  border-style: solid;
+  border-color: #6b5a3a;
+  background: #2d2418;
+}
+
+.weapon-demo-placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  font-size: 13px;
+  font-weight: 700;
+  color: #b9a679;
+}
