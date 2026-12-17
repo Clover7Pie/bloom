@@ -98,6 +98,9 @@ window.addEventListener('message', (e) => {
 window.addEventListener('resize', reportRects);
 // 區塊的內容高度會變（例如大廳的武器面板），位置跟著變，要重新回報
 const observer = new ResizeObserver(reportRects);
+// 舞台自己的大小變了（切換解析度）也要重報：Screens 的排版監聽先建立、先執行，所以這裡量到的是重排之後的位置
+const stageEl = document.querySelector('.stage');
+if (stageEl) observer.observe(stageEl);
 for (const el of document.querySelectorAll('.stage > .block')) observer.observe(el);
 
 if (window.parent !== window) window.parent.postMessage({ type: 'bloom-preview-ready' }, location.origin);

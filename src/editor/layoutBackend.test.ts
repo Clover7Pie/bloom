@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { API_BASE, createEditorBackend, type EditorDeps } from './backend';
-import { LAYOUT_FILE } from './layoutBackend';
+import { LAYOUT_FILE, readLayoutLenient } from './layoutBackend';
 
 /** 假的檔案系統：檔案存在記憶體，並記錄所有寫入的路徑。 */
 function fakeDeps(files: Record<string, string>) {
@@ -129,6 +129,11 @@ describe('調整頁後端：儲存版面', () => {
     ['縮放不是有限數字（NaN）', { hud: { timer: { ...block, scale: NaN } } }],
     ['縮放是 0', { hud: { timer: { ...block, scale: 0 } } }],
     ['縮放是負數', { hud: { timer: { ...block, scale: -1 } } }],
+    ['縮放小到取整後會變成 0', { hud: { timer: { ...block, scale: 0.0004 } } }],
+    ['縮放小於下限 0.1', { hud: { timer: { ...block, scale: 0.099 } } }],
+    ['縮放大於上限 10', { hud: { timer: { ...block, scale: 10.5 } } }],
+    ['偏移大到取整時會溢位（1e308）', { hud: { timer: { ...block, x: 1e308 } } }],
+    ['偏移的絕對值超過 10000', { hud: { timer: { ...block, y: -10001 } } }],
     ['區塊缺了欄位', { hud: { timer: { anchor: 't', x: 0, y: 0 } } }],
     ['版面不是物件', [1, 2]],
     ['畫面不是物件', { hud: 5 }],
@@ -180,5 +185,68 @@ describe('調整頁後端：儲存版面', () => {
     await Promise.all([backend.handleRequest(post(MINIMAP_ONLY)), backend.handleRequest(post(other))]);
 
     expect(files[LAYOUT_FILE]).toContain('"minimap": { "anchor": "tl", "x": 1, "y": 2, "scale": 1 }');
+  });
+});
+
+describe('調整頁後端：數值範圍', () => {
+  it('邊界值可以儲存：偏移 ±10000、縮放 0.1 與 10', async () => {
+    const { deps, files } = fakeDeps({ [LAYOUT_FILE]: OLD_LAYOUT });
+    const backend = createEditorBackend(deps);
+
+    const res = await backend.handleRequest(
+      post({ hud: { timer: { anchor: 'c', x: 10000, y: -10000, scale: 0.1 }, banner: { anchor: 'c', x: 0, y: 0, scale: 10 } } }),
+    );
+
+    expect(res.status).toBe(200);
+    expect(files[LAYOUT_FILE]).toContain('"timer": { "anchor": "c", "x": 10000, "y": -10000, "scale": 0.1 }');
+    expect(files[LAYOUT_FILE]).toContain('"banner": { "anchor": "c", "x": 0, "y": 0, "scale": 10 }');
+  });
+
+  it('寫出的檔案不會出現 null 或 Infinity', async () => {
+    const { deps, files } = fakeDeps({ [LAYOUT_FILE]: OLD_LAYOUT });
+    const backend = createEditorBackend(deps);
+
+    await backend.handleRequest(post({ hud: { timer: { anchor: 'c', x: 1e308, y: 0, scale: 1 } } }));
+    await backend.handleRequest(post(MINIMAP_ONLY));
+
+    expect(files[LAYOUT_FILE]).not.toMatch(/null|Infinity|NaN/);
+  });
+});
+
+describe('讀取版面檔（逐欄位容錯，和遊戲端一樣）', () => {
+  it('完全合法的版面沒有任何不合法之處', () => {
+    const r = readLayoutLenient({ hud: { timer: { anchor: 'tl', x: 1, y: 2, scale: 3 } } });
+
+    expect(r.problems).toBe(0);
+    expect(r.layout.hud?.timer).toEqual({ anchor: 'tl', x: 1, y: 2, scale: 3 });
+    expect(r.layout.hud?.banner).toEqual({ anchor: 't', x: 0, y: 280, scale: 1 }); // 缺的區塊用預設補齊
+  });
+
+  it('未知的畫面與區塊被忽略，各算一處', () => {
+    const r = readLayoutLenient({ settings: { a: {} }, hud: { radar: { anchor: 't', x: 0, y: 0, scale: 1 }, timer: { anchor: 'tl', x: 1, y: 2, scale: 3 } } });
+
+    expect(r.problems).toBe(2);
+    expect(r.layout.hud?.timer).toEqual({ anchor: 'tl', x: 1, y: 2, scale: 3 });
+    expect(Object.keys(r.layout)).toEqual(['hud', 'title', 'lobby', 'results']);
+    expect(Object.keys(r.layout.hud!)).toEqual(['timer', 'coverage', 'self', 'team', 'minimap', 'banner']);
+  });
+
+  it('不合法的欄位用該區塊的預設值取代，合法的欄位保留；每個不合法欄位算一處', () => {
+    const r = readLayoutLenient({ hud: { timer: { anchor: 'middle', x: 5, y: NaN, scale: 0 } } });
+
+    expect(r.problems).toBe(3);
+    // timer 的預設是 { anchor: 't', x: 0, y: 12, scale: 1 }
+    expect(r.layout.hud?.timer).toEqual({ anchor: 't', x: 5, y: 12, scale: 1 });
+  });
+
+  it('怪值（超出範圍）也用預設值取代；區塊不是物件算一處；整份不是物件則全部用預設', () => {
+    const odd = readLayoutLenient({ hud: { timer: { anchor: 'tl', x: 1e308, y: 2, scale: 99 }, banner: 7 } });
+    expect(odd.problems).toBe(3);
+    expect(odd.layout.hud?.timer).toEqual({ anchor: 'tl', x: 0, y: 2, scale: 1 });
+    expect(odd.layout.hud?.banner).toEqual({ anchor: 't', x: 0, y: 280, scale: 1 });
+
+    const junk = readLayoutLenient('壞掉的檔案');
+    expect(junk.problems).toBe(1);
+    expect(junk.layout.lobby?.panel).toEqual({ anchor: 't', x: 558, y: 50, scale: 1 });
   });
 });

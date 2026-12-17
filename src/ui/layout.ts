@@ -69,6 +69,11 @@ export function resolveBlock(config: BlockConfig, base: Size, screen: Size): Rec
   };
 }
 
+/** 版面檔裡數值的合理範圍：偏移的絕對值（參考畫面單位）與縮放倍率。超出範圍的值視為不合法。 */
+export const MAX_OFFSET = 10000;
+export const MIN_SCALE = 0.1;
+export const MAX_SCALE = 10;
+
 /** 九個錨點，順序即平手時的優先順序。 */
 export const ANCHORS: readonly Anchor[] = ['tl', 't', 'tr', 'l', 'c', 'r', 'bl', 'b', 'br'];
 
@@ -233,14 +238,14 @@ export type Corner = 'tl' | 'tr' | 'bl' | 'br';
 
 /**
  * 拉邊角縮放：被拉的邊角跟著指標，對角固定不動，長寬比不變。
- * 寬度取「水平拉出的距離」與「垂直拉出的距離換成寬度」中較大的那個，並限制在 [minWidth, 畫面放得下的最大寬度]；
+ * 寬度取「水平拉出的距離」與「垂直拉出的距離換成寬度」中較大的那個，並限制在 [minWidth, 畫面放得下的最大寬度（還可再用 maxWidthLimit 壓低）]；
  * 縮放後若超出畫面，整個矩形往畫面內推回。
  */
-export function resizeFromCorner(rect: Rect, corner: Corner, pointer: { x: number; y: number }, screen: Size, minWidth: number): Rect {
+export function resizeFromCorner(rect: Rect, corner: Corner, pointer: { x: number; y: number }, screen: Size, minWidth: number, maxWidthLimit = Infinity): Rect {
   const ratio = rect.h / rect.w;
   const fixedX = corner === 'tl' || corner === 'bl' ? rect.x + rect.w : rect.x;
   const fixedY = corner === 'tl' || corner === 'tr' ? rect.y + rect.h : rect.y;
-  const maxWidth = Math.min(screen.width, screen.height / ratio);
+  const maxWidth = Math.min(screen.width, screen.height / ratio, maxWidthLimit);
   const want = Math.max(Math.abs(pointer.x - fixedX), Math.abs(pointer.y - fixedY) / ratio);
   const w = Math.min(maxWidth, Math.max(Math.min(minWidth, maxWidth), want));
   const h = w * ratio;

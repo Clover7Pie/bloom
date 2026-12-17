@@ -4,6 +4,7 @@
 // 拖曳互動本身不寫自動化測試（要用瀏覽器手動確認）；換算用的純函式在 ui/layout.ts，後端在 layoutBackend.ts。
 import './layoutTab.css';
 import {
+  MAX_SCALE,
   resizeFromCorner,
   scaleFromRect,
   SCREEN_BLOCKS,
@@ -18,7 +19,7 @@ import {
   type Rect,
 } from '../ui/layout';
 import { API_BASE } from './api';
-import { roundBlockConfig, validateLayout } from './layoutBackend';
+import { readLayoutLenient, roundBlockConfig } from './layoutBackend';
 import { isPreviewMessage, PREVIEW_URL, type LayoutMessage } from './previewMessages';
 
 /** 分頁名稱（調整頁的分頁列用）。 */
@@ -81,10 +82,10 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, t
   return node;
 }
 
-/** 把後端回傳（或存在 sessionStorage）的版面補齊成每個區塊都有設定的完整版面；不合法就回 null。 */
-function complete(input: unknown): Working | null {
-  const check = validateLayout(input);
-  return check.ok ? (check.layout as Working) : null;
+/** 把版面檔（或存在 sessionStorage 的版面）讀成每個區塊都有設定的完整版面；不合法之處逐欄位用預設值取代並計數。 */
+function complete(input: unknown): { working: Working; problems: number } {
+  const { layout, problems } = readLayoutLenient(input);
+  return { working: layout as Working, problems };
 }
 
 interface SessionState {
@@ -106,11 +107,14 @@ function loadSession(): Partial<SessionState> {
 export async function createLayoutEditor(onChange: () => void): Promise<LayoutEditor> {
   let baseline: Working | null = null;
   let loadError = '';
+  /** 版面檔裡不合法之處的數量；有的話，儲存一次（即使沒有拖動）就會把檔案修正成合法的。 */
+  let problems = 0;
   try {
     const res = await fetch(`${API_BASE}/layout`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    baseline = complete(((await res.json()) as { layout?: unknown }).layout);
-    if (!baseline) throw new Error('layout.json 的內容不合法');
+    const loaded = complete(((await res.json()) as { layout?: unknown }).layout);
+    baseline = loaded.working;
+    problems = loaded.problems;
   } catch (e) {
     loadError = `讀不到版面檔：${e instanceof Error ? e.message : e}`;
   }
@@ -122,8 +126,7 @@ export async function createLayoutEditor(onChange: () => void): Promise<LayoutEd
   let resolutionIndex = typeof session.resolution === 'number' && session.resolution >= 0 && session.resolution < RESOLUTIONS.length ? session.resolution : 1;
   let selected: string | null = typeof session.selected === 'string' ? session.selected : null;
   // 外殼重新載入（例如儲存數值後）時，還沒儲存的版面修改從 sessionStorage 接回來
-  const restored = session.working ? complete(session.working) : null;
-  if (saved && restored) working = restored;
+  if (saved && session.working) working = complete(session.working).working;
 
   let container: HTMLElement | null = null;
   let frame: HTMLIFrameElement | null = null;
@@ -141,7 +144,7 @@ export async function createLayoutEditor(onChange: () => void): Promise<LayoutEd
   const size = () => RESOLUTIONS[resolutionIndex];
   const defsOf = (s: LayoutScreen): readonly BlockDef[] => SCREEN_BLOCKS[s];
   const isDirty = (s: LayoutScreen, id: string) => !!saved && !!working && !sameConfig(working[s][id], saved[s][id]);
-  const dirtyCount = () => (saved && working ? SCREEN_ORDER.reduce((n, s) => n + defsOf(s).filter((d) => isDirty(s, d.id)).length, 0) : 0);
+  const dirtyCount = () => (saved && working ? SCREEN_ORDER.reduce((n, s) => n + defsOf(s).filter((d) => isDirty(s, d.id)).length, 0) + (problems > 0 ? 1 : 0) : 0);
 
   function persist() {
     const state: SessionState = { screen, resolution: resolutionIndex, selected, working };
@@ -198,7 +201,8 @@ export async function createLayoutEditor(onChange: () => void): Promise<LayoutEd
     if (e.data.type === 'bloom-preview-ready') {
       frameReady = true;
       sendLayout();
-    } else if (e.data.type === 'bloom-preview-rects' && e.data.screen === screen) {
+    } else if (e.data.type === 'bloom-preview-rects' && e.data.screen === screen && e.data.width === size().width && e.data.height === size().height) {
+      // 量測時的解析度要等於目前選定的解析度：切換解析度前後在路上的舊回報直接丟掉
       rects = e.data.rects;
       renderOverlay();
     }
@@ -215,7 +219,8 @@ export async function createLayoutEditor(onChange: () => void): Promise<LayoutEd
   /** 指標位置換成預覽頁的像素座標。 */
   function toPreview(e: PointerEvent): { x: number; y: number } {
     const box = wrap!.getBoundingClientRect();
-    return { x: (e.clientX - box.left) / previewScale, y: (e.clientY - box.top) / previewScale };
+    // 預覽內容在外框的邊框裡面（clientLeft／clientTop 是邊框寬度）
+    return { x: (e.clientX - box.left - wrap!.clientLeft) / previewScale, y: (e.clientY - box.top - wrap!.clientTop) / previewScale };
   }
 
   function displayRect(id: string): Rect | null {
@@ -263,7 +268,8 @@ export async function createLayoutEditor(onChange: () => void): Promise<LayoutEd
         h: s.h,
       };
     } else {
-      rect = resizeFromCorner(gesture.start, gesture.corner!, now, screenSize, def.width * unitScale(screenSize) * MIN_SCALE_FACTOR);
+      const unit = def.width * unitScale(screenSize);
+      rect = resizeFromCorner(gesture.start, gesture.corner!, now, screenSize, unit * MIN_SCALE_FACTOR, unit * MAX_SCALE);
       scale = scaleFromRect(rect, def.width, screenSize);
     }
     live = { id: def.id, rect };
@@ -307,6 +313,8 @@ export async function createLayoutEditor(onChange: () => void): Promise<LayoutEd
       btn.setAttribute('aria-pressed', String(i === resolutionIndex));
       btn.addEventListener('click', () => {
         resolutionIndex = i;
+        rects = {}; // 舊解析度量到的矩形作廢；新的量測回來之前沒有區塊框，也就不能開始拖曳
+        live = null;
         persist();
         renderControls();
         fit();
@@ -413,6 +421,7 @@ export async function createLayoutEditor(onChange: () => void): Promise<LayoutEd
     const main = el('div', 'lay-main');
     main.append(stageEl, sideEl);
     root.replaceChildren(
+      ...(problems > 0 ? [el('div', 'ed-warn', `版面檔有 ${problems} 處不合法，已用預設值取代，儲存後會修正。`)] : []),
       el('p', 'lay-hint', '用假資料預覽遊戲真正的畫面。拖動區塊來移動，拉選取區塊的邊角來縮放；放開時自動黏到最近的角落、邊或中央。改了立即預覽，按上方「儲存」才寫進版面檔。'),
       controlsEl,
       main,
@@ -441,7 +450,7 @@ export async function createLayoutEditor(onChange: () => void): Promise<LayoutEd
   async function save(): Promise<LayoutSaveResult> {
     if (!working || dirtyCount() === 0) return { ok: true, count: 0 };
     const sent = cloneWorking(working);
-    const count = dirtyCount();
+    const count = dirtyCount() - (problems > 0 ? 1 : 0); // 訊息只算真的改過的區塊，不含「修正檔案」那一份
     try {
       const res = await fetch(`${API_BASE}/layout`, {
         method: 'POST',
@@ -453,6 +462,7 @@ export async function createLayoutEditor(onChange: () => void): Promise<LayoutEd
     } catch (e) {
       return { ok: false, error: e instanceof Error ? e.message : String(e) };
     }
+    problems = 0; // 後端寫出的是補齊、檢查過的版面，檔案已修正
     // 以送出當下的版面為準：等回應期間又拖動的區塊，維持「未儲存」
     for (const s of SCREEN_ORDER) for (const d of defsOf(s)) (saved as Working)[s][d.id] = { ...sent[s][d.id] };
     persist();

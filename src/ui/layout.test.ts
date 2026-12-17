@@ -352,6 +352,11 @@ describe('拉邊角縮放', () => {
     expect(r).toEqual({ x: 0, y: 100, w: 1920, h: 960 });
   });
 
+  it('有指定寬度上限時，放大最多到上限（縮放倍率才不會超出版面檔允許的範圍）', () => {
+    const r = resizeFromCorner(rect, 'br', { x: 1500, y: 900 }, screen, 20, 600);
+    expect(r).toEqual({ x: 100, y: 100, w: 600, h: 300 });
+  });
+
   it('縮放倍率由矩形寬度推回：寬 400、原始寬 200、倍率 1 的畫面 → 2；1366×768 下同一個設定的寬度 284.4444 也是 2', () => {
     expect(scaleFromRect({ x: 0, y: 0, w: 400, h: 200 }, 200, screen)).toBeCloseTo(2, 6);
     expect(scaleFromRect({ x: 0, y: 0, w: 284.4444, h: 142.2222 }, 200, { width: 1366, height: 768 })).toBeCloseTo(2, 4);
