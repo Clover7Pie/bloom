@@ -5,6 +5,8 @@
 import { CONFIG } from '../config';
 import { API_BASE } from './api';
 import type { FieldInfo, FieldListing, SaveResult } from './backend';
+import { createPublishControl } from './publishPanel';
+import './publishPanel.css';
 import { setRuntimeValue } from './runtimeConfig';
 
 const SESSION_KEY = 'bloom-editor-session';
@@ -65,8 +67,10 @@ async function start(root: HTMLElement) {
   const saveBtn = el('button', 'primary', '儲存');
   const discardBtn = el('button', undefined, '放棄修改');
   const statusEl = el('span', 'ed-status');
+  // 發布：有未儲存的修改（或儲存中）時不能按
+  const publish = createPublishControl(() => (saving ? '儲存中' : edits.size > 0 || invalid.size > 0 ? '有未儲存的修改，請先儲存或放棄' : null));
   const bar = el('div', 'ed-bar');
-  bar.append(el('h1', undefined, '綻放 Bloom：數值調整'), el('span', 'ed-status', '（開發用，正式版沒有這一頁）'), el('span', 'grow'), statusEl, discardBtn, saveBtn);
+  bar.append(el('h1', undefined, '綻放 Bloom：數值調整'), el('span', 'ed-status', '（開發用，正式版沒有這一頁）'), el('span', 'grow'), statusEl, discardBtn, saveBtn, publish.button);
   const tabsEl = el('div', 'ed-tabs');
   tabsEl.setAttribute('role', 'tablist');
   const bodyEl = el('div', 'ed-body');
@@ -84,6 +88,7 @@ async function start(root: HTMLElement) {
   function refreshChrome() {
     saveBtn.disabled = saving || !dirty() || invalid.size > 0;
     discardBtn.disabled = saving || (!dirty() && invalid.size === 0);
+    publish.refresh();
     if (invalid.size > 0) status = { text: '有欄位不是合法的數字，請先修正', kind: 'error' };
     else if (dirty()) status = { text: `有 ${edits.size} 個欄位改過、還沒儲存`, kind: 'dirty' };
     else if (status.kind !== '') status = { text: '', kind: '' };

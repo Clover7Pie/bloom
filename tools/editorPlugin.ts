@@ -2,7 +2,7 @@
 // 這裡只負責「收發 HTTP」與「提供真實的檔案讀寫、指令執行」；所有邏輯都在 src/editor/backend.ts。
 // 這個檔案在 src 之外，不受 tsconfig 型別檢查（專案沒有裝 @types/node），所以保持簡單。
 import { spawn } from 'node:child_process';
-import { readFile, rename, writeFile } from 'node:fs/promises';
+import { readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import type { Plugin } from 'vite';
 
@@ -36,6 +36,23 @@ export function editorPlugin(): Plugin {
             child.on('error', (e: Error) => done({ code: -1, output: e.message }));
             child.on('close', (code: number | null) => done({ code: code ?? -1, output }));
           }),
+        // 發布流程需要的依賴
+        publish: {
+          // 後端是開發伺服器啟動時載入一次的模組，所以吞吐量每次都重新載入「磁碟上最新的設定」與量測模組來算
+          // （Vite 在檔案變動時會讓模組失效）；不能用後端自己 import 的那份，它的 CONFIG 可能是舊的。
+          measureBalance: async () => {
+            const { CONFIG, WEAPON_IDS, WEAPONS } = (await server.ssrLoadModule('/src/config.ts')) as typeof import('../src/config');
+            const { throughput } = (await server.ssrLoadModule('/src/sim/balance.ts')) as typeof import('../src/sim/balance');
+            return {
+              base: throughput('can'),
+              tolerance: CONFIG.throughputTolerance,
+              weapons: WEAPON_IDS.map((id) => ({ id, name: WEAPONS[id].name, value: throughput(id) })),
+            };
+          },
+          removeFile: (path) => rm(resolve(root, path), { force: true }),
+          nodePath: process.execPath,
+          now: () => new Date(),
+        },
       }));
 
       server.middlewares.use(async (req, res, next) => {
