@@ -70,16 +70,16 @@ describe('版面換算', () => {
   it('區塊比畫面還大時，貼著錨點那一側對齊而不會跑到反方向', () => {
     const screen = { width: 400, height: 300 };
     const big = { width: 1000, height: 600 };
-    // 倍率 300/1080 = 0.27778，大小 277.7778×166.6667，比 400×300 小——改用大縮放倍率撐大
+    // 4:3 畫面依寬度縮放：倍率 400/1920 = 0.20833，大小 208.3333×125，比 400×300 小——改用大縮放倍率撐大
     const left = resolveBlock({ anchor: 'tl', x: 10, y: 10, scale: 10 }, big, screen);
-    expect(left.w).toBeCloseTo(2777.7778, 3);
+    expect(left.w).toBeCloseTo(2083.3333, 3);
     expect(left.x).toBe(0);
     expect(left.y).toBe(0);
     const right = resolveBlock({ anchor: 'br', x: 10, y: 10, scale: 10 }, big, screen);
-    expect(right.x).toBeCloseTo(400 - 2777.7778, 3); // 貼右邊，左側被裁掉
-    expect(right.y).toBeCloseTo(300 - 1666.6667, 3);
+    expect(right.x).toBeCloseTo(400 - 2083.3333, 3); // 貼右邊，左側被裁掉
+    expect(right.y).toBeCloseTo(300 - 1250, 3);
     const mid = resolveBlock({ anchor: 'c', x: 0, y: 0, scale: 10 }, big, screen);
-    expect(mid.x).toBeCloseTo((400 - 2777.7778) / 2, 3);
+    expect(mid.x).toBeCloseTo((400 - 2083.3333) / 2, 3);
   });
 });
 
@@ -242,6 +242,9 @@ describe('隨附的預設版面檔（每個畫面）', () => {
   it.each([
     [1920, 1080],
     [1366, 768],
+    [1024, 768], // 4:3，比 16:9 窄
+    [1280, 1024], // 5:4
+    [2560, 1080], // 21:9 寬螢幕
   ])('%i×%i 下標題、大廳、結算的每個區塊都在畫面內，彼此不重疊', (width, height) => {
     for (const screen of DOM_SCREENS) {
       const rects = SCREEN_BLOCKS[screen].map((b) => ({
@@ -260,6 +263,34 @@ describe('隨附的預設版面檔（每個畫面）', () => {
         }
       }
     }
+  });
+});
+
+describe('不同長寬比的畫面', () => {
+  it('比 16:9 窄的畫面改依寬度縮放：4:3 下黏右下角的區塊貼齊右下角，大小與邊距依寬度 ÷ 1920 縮放', () => {
+    const config: BlockConfig = { anchor: 'br', x: 20, y: 10, scale: 1 };
+    // 1024×768：高度倍率 0.71111、寬度倍率 0.53333，取較小的 0.53333
+    const r = resolveBlock(config, BASE, { width: 1024, height: 768 });
+    expect(r.w).toBeCloseTo(106.6667, 3);
+    expect(r.h).toBeCloseTo(53.3333, 3);
+    expect(r.x).toBeCloseTo(906.6667, 3); // 1024 - 106.6667 - 10.6667
+    expect(r.y).toBeCloseTo(709.3333, 3); // 768 - 53.3333 - 5.3333
+  });
+
+  it('4:3 下黏附的結果換算回去，和放開時的矩形一致', () => {
+    const screen = { width: 1024, height: 768 };
+    const rect: Rect = { x: 700, y: 40, w: 106.6667, h: 53.3333 };
+    const back = resolveBlock(snapToAnchor(rect, screen, 1), BASE, screen);
+    expect(back.x).toBeCloseTo(700, 3);
+    expect(back.y).toBeCloseTo(40, 3);
+  });
+
+  it('21:9 寬螢幕上，大廳整組仍然水平置中', () => {
+    const screen = { width: 2560, height: 1080 };
+    const rects = SCREEN_BLOCKS.lobby.map((b) => resolveBlock(getBlockConfig(layoutFile as never, 'lobby', b.id), b, screen));
+    const left = Math.min(...rects.map((r) => r.x));
+    const right = Math.max(...rects.map((r) => r.x + r.w));
+    expect((left + right) / 2).toBeCloseTo(1280, 0);
   });
 });
 

@@ -13,12 +13,12 @@
     "howto": { "anchor": "t", "x": 0, "y": 711, "scale": 1 }
   },
   "lobby": {
-    "room": { "anchor": "tl", "x": 232, "y": 50, "scale": 1 },
-    "players": { "anchor": "tl", "x": 728, "y": 50, "scale": 1 },
-    "weapons": { "anchor": "tl", "x": 232, "y": 265, "scale": 1 },
-    "panel": { "anchor": "tl", "x": 1348, "y": 50, "scale": 1 },
-    "actions": { "anchor": "tl", "x": 232, "y": 715, "scale": 1 },
-    "howto": { "anchor": "tl", "x": 232, "y": 824, "scale": 1 }
+    "room": { "anchor": "t", "x": -488, "y": 50, "scale": 1 },
+    "players": { "anchor": "t", "x": 70, "y": 50, "scale": 1 },
+    "weapons": { "anchor": "t", "x": -178, "y": 265, "scale": 1 },
+    "panel": { "anchor": "t", "x": 558, "y": 50, "scale": 1 },
+    "actions": { "anchor": "t", "x": -178, "y": 715, "scale": 1 },
+    "howto": { "anchor": "t", "x": -178, "y": 824, "scale": 1 }
   },
   "results": {
     "summary": { "anchor": "t", "x": 0, "y": 200, "scale": 1 },

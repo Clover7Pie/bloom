@@ -20,8 +20,17 @@ export interface Rect {
   h: number;
 }
 
-/** 參考畫面的高度：所有偏移與大小都以 1080 高的畫面為單位。 */
+/** 參考畫面：所有偏移與大小都以 1920×1080 的畫面為單位。 */
 export const REFERENCE_HEIGHT = 1080;
+export const REFERENCE_WIDTH = 1920;
+
+/**
+ * 參考畫面單位換成畫面像素的倍率：一般依「畫面高度 ÷ 1080」；
+ * 比 16:9 窄的畫面（例如 4:3）改依「畫面寬度 ÷ 1920」，整體再縮小一點，左右才不會擠到重疊。
+ */
+export function unitScale(screen: Size): number {
+  return Math.min(screen.height / REFERENCE_HEIGHT, screen.width / REFERENCE_WIDTH);
+}
 
 /** 錨點拆成水平、垂直兩軸：-1 = 靠左／上，0 = 置中，1 = 靠右／下。 */
 function axes(anchor: Anchor): { h: -1 | 0 | 1; v: -1 | 0 | 1 } {
@@ -44,11 +53,11 @@ function place(side: -1 | 0 | 1, offset: number, size: number, total: number): n
 
 /**
  * 把區塊設定換算成實際矩形（單位：畫面像素）。
- * - 偏移與大小都乘上「畫面高度 ÷ 1080」；縮放倍率只乘在大小上，所以調整縮放不會改變和錨點的邊距。
+ * - 偏移與大小都乘上 unitScale（一般是「畫面高度 ÷ 1080」，比 16:9 窄時改用「寬度 ÷ 1920」）；縮放倍率只乘在大小上，所以調整縮放不會改變和錨點的邊距。
  * - 偏移的正方向：錨點在左／上時往右／下，錨點在右／下時往左／上（都是往畫面內側）；置中的那一軸往右／下。
  */
 export function resolveBlock(config: BlockConfig, base: Size, screen: Size): Rect {
-  const k = screen.height / REFERENCE_HEIGHT;
+  const k = unitScale(screen);
   const w = base.width * k * config.scale;
   const h = base.height * k * config.scale;
   const { h: ah, v: av } = axes(config.anchor);
@@ -88,7 +97,7 @@ export function snapToAnchor(rect: Rect, screen: Size, scale: number): BlockConf
       best = anchor;
     }
   }
-  const k = screen.height / REFERENCE_HEIGHT;
+  const k = unitScale(screen);
   const { h, v } = axes(best);
   return {
     anchor: best,
@@ -157,12 +166,12 @@ export const TITLE_BLOCKS: readonly BlockDef[] = [
  * 右邊是武器資訊面板（整個 weaponPanel() 的內容）。
  */
 export const LOBBY_BLOCKS: readonly BlockDef[] = [
-  { id: 'room', label: '房號區', width: 480, height: 199, fallback: { anchor: 'tl', x: 232, y: 50, scale: 1 } },
-  { id: 'players', label: '玩家列表', width: 604, height: 146, fallback: { anchor: 'tl', x: 728, y: 50, scale: 1 } },
-  { id: 'weapons', label: '武器卡片區', width: 1100, height: 434, fallback: { anchor: 'tl', x: 232, y: 265, scale: 1 } },
-  { id: 'panel', label: '武器資訊面板', width: 340, height: 779, fallback: { anchor: 'tl', x: 1348, y: 50, scale: 1 } },
-  { id: 'actions', label: '按鈕列', width: 1100, height: 93, fallback: { anchor: 'tl', x: 232, y: 715, scale: 1 } },
-  { id: 'howto', label: '玩法說明', width: 1100, height: 160, fallback: { anchor: 'tl', x: 232, y: 824, scale: 1 } },
+  { id: 'room', label: '房號區', width: 480, height: 199, fallback: { anchor: 't', x: -488, y: 50, scale: 1 } },
+  { id: 'players', label: '玩家列表', width: 604, height: 146, fallback: { anchor: 't', x: 70, y: 50, scale: 1 } },
+  { id: 'weapons', label: '武器卡片區', width: 1100, height: 434, fallback: { anchor: 't', x: -178, y: 265, scale: 1 } },
+  { id: 'panel', label: '武器資訊面板', width: 340, height: 779, fallback: { anchor: 't', x: 558, y: 50, scale: 1 } },
+  { id: 'actions', label: '按鈕列', width: 1100, height: 93, fallback: { anchor: 't', x: -178, y: 715, scale: 1 } },
+  { id: 'howto', label: '玩法說明', width: 1100, height: 160, fallback: { anchor: 't', x: -178, y: 824, scale: 1 } },
 ];
 
 /** 結算畫面的 3 個區塊（預設排成置中的一欄，寬 760）：星等與淨化率、玩家成績表、按鈕列（含提示文字）。 */
