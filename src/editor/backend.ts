@@ -44,7 +44,35 @@ export interface FieldListing {
 
 export type SaveResult = { ok: true; changed: { path: string; from: string; to: string }[] } | { ok: false; error: string };
 
+/** 判斷請求來源用的標頭（小寫鍵名，與 Node 的 req.headers 相同）。 */
+export interface RequestHeaders {
+  host?: string;
+  origin?: string;
+}
+
+const LOCAL_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+/** 去掉埠號，例如 localhost:5173 → localhost、[::1]:5173 → [::1]。 */
+function hostnameOf(host: string): string {
+  if (host.startsWith('[')) return host.slice(0, host.indexOf(']') + 1);
+  return host.split(':')[0];
+}
+
+/**
+ * 只接受本機調整頁自己送出的請求：Host 必須是本機位址（擋掉區網連線與 DNS rebinding），
+ * 有 Origin 時必須和 Host 同源（擋掉其他網站或本機其他服務透過瀏覽器送來的請求）。
+ * 不依賴 Vite 的 CORS 設定，因為之後這個後端還會執行 git commit／push。
+ */
+export function isTrustedRequest(headers: RequestHeaders | undefined): boolean {
+  const host = headers?.host?.toLowerCase();
+  if (!host || !LOCAL_HOSTNAMES.has(hostnameOf(host))) return false;
+  const origin = headers?.origin?.toLowerCase();
+  if (origin === undefined) return true;
+  return origin === `http://${host}` || origin === `https://${host}`;
+}
+
 export interface ApiRequest {
+  headers?: RequestHeaders;
   method: string;
   /** 不含查詢字串的網址路徑 */
   path: string;
@@ -87,7 +115,19 @@ export function createEditorBackend(deps: EditorDeps, docs: Readonly<Record<stri
     return { groups: FIELD_GROUPS, fields };
   }
 
-  async function saveValues(changes: Record<string, number>): Promise<SaveResult> {
+  // 改檔案的動作一次只做一個：讀、改、寫之間不會被另一個請求插隊而蓋掉彼此的修改
+  let queue: Promise<unknown> = Promise.resolve();
+  function serialized<T>(task: () => Promise<T>): Promise<T> {
+    const result = queue.then(task, task);
+    queue = result.catch(() => undefined);
+    return result;
+  }
+
+  function saveValues(changes: Record<string, number>): Promise<SaveResult> {
+    return serialized(() => saveValuesNow(changes));
+  }
+
+  async function saveValuesNow(changes: Record<string, number>): Promise<SaveResult> {
     let source = await deps.readFile(CONFIG_FILE);
     const changed: { path: string; from: string; to: string }[] = [];
     for (const [path, value] of Object.entries(changes)) {
@@ -109,6 +149,9 @@ export function createEditorBackend(deps: EditorDeps, docs: Readonly<Record<stri
 
   /** HTTP 介面：把「方法＋路徑＋已解析的 JSON」換成「狀態碼＋JSON」，Vite 外掛只負責收發。 */
   async function handleRequest(req: ApiRequest): Promise<ApiResponse> {
+    if (!isTrustedRequest(req.headers)) {
+      return { status: 403, body: { ok: false, error: '只接受本機調整頁送出的請求' } };
+    }
     try {
       if (req.method === 'GET' && req.path === `${API_BASE}/fields`) {
         return { status: 200, body: await listFields() };

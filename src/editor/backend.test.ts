@@ -28,6 +28,9 @@ function fakeDeps(files: Record<string, string> = { [CONFIG_FILE]: REAL_CONFIG }
   return { deps, files, writes, commands };
 }
 
+/** 從本機開發伺服器自己的頁面送出的請求標頭。 */
+const LOCAL = { host: 'localhost:5173', origin: 'http://localhost:5173' };
+
 /** 逐行比對兩份文字，回傳不同的那幾行（行號從 1 起）。 */
 function changedLines(before: string, after: string): { line: number; before: string; after: string }[] {
   const a = before.split('\n');
@@ -289,7 +292,7 @@ describe('調整頁後端：說明表完整', () => {
 describe('調整頁後端：HTTP 介面', () => {
   it('GET 欄位清單：回 200 與清單', async () => {
     const { deps } = fakeDeps();
-    const res = await createEditorBackend(deps).handleRequest({ method: 'GET', path: '/__editor/api/fields' });
+    const res = await createEditorBackend(deps).handleRequest({ headers: LOCAL, method: 'GET', path: '/__editor/api/fields' });
 
     expect(res.status).toBe(200);
     expect((res.body as { fields: unknown[] }).fields).toHaveLength(76);
@@ -297,7 +300,7 @@ describe('調整頁後端：HTTP 介面', () => {
 
   it('POST 儲存：回 200，檔案真的改了', async () => {
     const { deps, files } = fakeDeps();
-    const res = await createEditorBackend(deps).handleRequest({ method: 'POST', path: '/__editor/api/save', body: { changes: { 'CONFIG.bugSpeed': 140 } } });
+    const res = await createEditorBackend(deps).handleRequest({ headers: LOCAL, method: 'POST', path: '/__editor/api/save', body: { changes: { 'CONFIG.bugSpeed': 140 } } });
 
     expect(res).toEqual({ status: 200, body: { ok: true, changed: [{ path: 'CONFIG.bugSpeed', from: '125', to: '140' }] } });
     expect(files[CONFIG_FILE]).toContain('bugSpeed: 140,');
@@ -305,7 +308,7 @@ describe('調整頁後端：HTTP 介面', () => {
 
   it('POST 儲存不合法的欄位：回 400 與錯誤訊息，檔案不變', async () => {
     const { deps, files } = fakeDeps();
-    const res = await createEditorBackend(deps).handleRequest({ method: 'POST', path: '/__editor/api/save', body: { changes: { 'CONFIG.nope': 1 } } });
+    const res = await createEditorBackend(deps).handleRequest({ headers: LOCAL, method: 'POST', path: '/__editor/api/save', body: { changes: { 'CONFIG.nope': 1 } } });
 
     expect(res.status).toBe(400);
     expect((res.body as { ok: boolean; error: string }).error).toContain('CONFIG.nope');
@@ -316,26 +319,76 @@ describe('調整頁後端：HTTP 介面', () => {
     const { deps } = fakeDeps();
     const backend = createEditorBackend(deps);
 
-    expect((await backend.handleRequest({ method: 'POST', path: '/__editor/api/save', body: 'hello' })).status).toBe(400);
-    expect((await backend.handleRequest({ method: 'POST', path: '/__editor/api/save', body: { changes: [1, 2] } })).status).toBe(400);
-    expect((await backend.handleRequest({ method: 'POST', path: '/__editor/api/save' })).status).toBe(400);
+    expect((await backend.handleRequest({ headers: LOCAL, method: 'POST', path: '/__editor/api/save', body: 'hello' })).status).toBe(400);
+    expect((await backend.handleRequest({ headers: LOCAL, method: 'POST', path: '/__editor/api/save', body: { changes: [1, 2] } })).status).toBe(400);
+    expect((await backend.handleRequest({ headers: LOCAL, method: 'POST', path: '/__editor/api/save' })).status).toBe(400);
   });
 
   it('不存在的路徑或方法：回 404；POST 其他路徑也不會碰檔案', async () => {
     const { deps, writes } = fakeDeps();
     const backend = createEditorBackend(deps);
 
-    expect((await backend.handleRequest({ method: 'GET', path: '/__editor/api/nothing' })).status).toBe(404);
-    expect((await backend.handleRequest({ method: 'DELETE', path: '/__editor/api/fields' })).status).toBe(404);
-    expect((await backend.handleRequest({ method: 'POST', path: '/__editor/api/write', body: { file: 'package.json', content: 'x' } })).status).toBe(404);
+    expect((await backend.handleRequest({ headers: LOCAL, method: 'GET', path: '/__editor/api/nothing' })).status).toBe(404);
+    expect((await backend.handleRequest({ headers: LOCAL, method: 'DELETE', path: '/__editor/api/fields' })).status).toBe(404);
+    expect((await backend.handleRequest({ headers: LOCAL, method: 'POST', path: '/__editor/api/write', body: { file: 'package.json', content: 'x' } })).status).toBe(404);
     expect(writes).toEqual([]);
   });
 
   it('讀檔失敗：回 500 與錯誤訊息，不會丟出例外', async () => {
     const { deps } = fakeDeps({});
-    const res = await createEditorBackend(deps).handleRequest({ method: 'GET', path: '/__editor/api/fields' });
+    const res = await createEditorBackend(deps).handleRequest({ headers: LOCAL, method: 'GET', path: '/__editor/api/fields' });
 
     expect(res.status).toBe(500);
     expect((res.body as { error: string }).error).toContain('src/config.ts');
+  });
+});
+
+describe('調整頁後端：只接受本機調整頁自己的請求', () => {
+  const save = { 'CONFIG.bugSpeed': 140 };
+
+  it('別的網站（Origin 與 Host 不同）送來的儲存請求被拒絕，檔案不會被改', async () => {
+    const { deps, writes } = fakeDeps();
+    const backend = createEditorBackend(deps);
+    for (const origin of ['https://evil.example', 'http://localhost:3000', 'http://127.0.0.1:5173', 'null']) {
+      const res = await backend.handleRequest({ headers: { host: 'localhost:5173', origin }, method: 'POST', path: '/__editor/api/save', body: { changes: save } });
+      expect(res.status, origin).toBe(403);
+    }
+    expect(writes).toEqual([]);
+  });
+
+  it('Host 不是本機（區網位址或任意網域）時拒絕，連讀取欄位清單也不行', async () => {
+    const { deps, writes } = fakeDeps();
+    const backend = createEditorBackend(deps);
+    for (const host of ['192.168.1.20:5173', 'evil.example', 'localhost.evil.example:5173', undefined]) {
+      const headers = { host, origin: host ? `http://${host}` : undefined };
+      expect((await backend.handleRequest({ headers, method: 'GET', path: '/__editor/api/fields' })).status, String(host)).toBe(403);
+      expect((await backend.handleRequest({ headers, method: 'POST', path: '/__editor/api/save', body: { changes: save } })).status, String(host)).toBe(403);
+    }
+    expect(writes).toEqual([]);
+  });
+
+  it('本機的 localhost、127.0.0.1、[::1] 都可以；沒有 Origin 的同源請求也可以', async () => {
+    const { deps } = fakeDeps();
+    const backend = createEditorBackend(deps);
+    for (const headers of [{ host: 'localhost:5173' }, { host: '127.0.0.1:5173', origin: 'http://127.0.0.1:5173' }, { host: '[::1]:5173', origin: 'http://[::1]:5173' }]) {
+      expect((await backend.handleRequest({ headers, method: 'GET', path: '/__editor/api/fields' })).status, headers.host).toBe(200);
+    }
+  });
+});
+
+describe('調整頁後端：同時儲存', () => {
+  it('兩個儲存請求幾乎同時進來時，兩邊的修改都會保留', async () => {
+    const { deps, files } = fakeDeps();
+    // 讓讀檔變慢，製造兩個請求都先讀到舊檔案的時機
+    const slowRead = deps.readFile;
+    deps.readFile = async (path) => {
+      const text = await slowRead(path);
+      await new Promise((r) => setTimeout(r, 5));
+      return text;
+    };
+    const backend = createEditorBackend(deps);
+    await Promise.all([backend.saveValues({ 'CONFIG.bugSpeed': 140 }), backend.saveValues({ 'CONFIG.bugHp': 70 })]);
+    expect(files[CONFIG_FILE]).toMatch(/bugSpeed: 140,/);
+    expect(files[CONFIG_FILE]).toMatch(/bugHp: 70,/);
   });
 });

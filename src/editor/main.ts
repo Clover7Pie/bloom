@@ -204,18 +204,22 @@ async function start(root: HTMLElement) {
     saving = true;
     refreshChrome();
     persist();
+    // 以送出當下的修改為準：等回應期間又改的欄位，維持「未儲存」
+    const sent = new Map(edits);
     try {
       const res = await fetch(`${API_BASE}/save`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ changes: Object.fromEntries(edits) }),
+        body: JSON.stringify({ changes: Object.fromEntries(sent) }),
       });
       const result = (await res.json()) as SaveResult;
       saving = false;
       if (result.ok) {
-        for (const [path, value] of edits) baseline.set(path, value);
+        for (const [path, value] of sent) {
+          baseline.set(path, value);
+          if (edits.get(path) === value) edits.delete(path);
+        }
         const count = result.changed.length;
-        edits.clear();
         renderBody();
         refreshChrome();
         status = { text: `已儲存 ${count} 個欄位；開著的遊戲分頁會自動重新載入`, kind: '' };
