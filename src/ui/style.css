@@ -82,7 +82,7 @@ body {
 }
 
 .card.lobby {
-  width: min(980px, 100%);
+  width: min(1240px, 100%);
 }
 
 @keyframes pop {
@@ -539,13 +539,35 @@ table.stats .award {
   color: var(--ink-soft);
 }
 
+/* 武器卡片網格（左）＋武器資訊面板（右） */
+.lobby-weapons {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 320px;
+  gap: 14px;
+  align-items: start;
+}
+
 .weapons {
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   gap: 8px;
 }
 
+@media (max-width: 1100px) {
+  .lobby-weapons {
+    grid-template-columns: minmax(0, 1fr) 270px;
+  }
+
+  .weapons {
+    grid-template-columns: repeat(3, 1fr);
+  }
+}
+
 @media (max-width: 860px) {
+  .lobby-weapons {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .weapons {
     grid-template-columns: repeat(2, 1fr);
   }
@@ -624,4 +646,174 @@ table.stats .award {
 .weapon-card .ult b {
   display: block;
   color: #b0457c;
+}
+
+/* ── 大廳：武器資訊面板 ── */
+
+.weapon-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  background: #fffdf6;
+  border: 2px solid #eadbb8;
+  border-radius: 14px;
+  padding: 12px 14px;
+}
+
+.wp-info {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.wp-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.wp-name {
+  font-size: 20px;
+  font-weight: 900;
+}
+
+.wp-role {
+  font-size: 11px;
+  font-weight: 800;
+  color: #fff;
+  background: #b08a52;
+  border-radius: 999px;
+  padding: 1px 8px;
+}
+
+.wp-text {
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--ink-soft);
+}
+
+.wp-text b {
+  display: block;
+  color: var(--leaf-dark);
+}
+
+.wp-text.wp-ult b {
+  color: #b0457c;
+}
+
+.abilities {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ability {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 1px 4px;
+  border-radius: 8px;
+  cursor: help;
+  outline: none;
+}
+
+.ability:hover,
+.ability:focus-visible {
+  background: #f4ebd2;
+}
+
+.ability .aname {
+  width: 2.4em;
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--ink-soft);
+}
+
+.ability .cells {
+  display: flex;
+  flex: 1;
+  gap: 3px;
+}
+
+.ability .cells i {
+  flex: 1;
+  height: 10px;
+  border-radius: 3px;
+  background: #eadbb8;
+}
+
+.ability .cells i.on {
+  background: var(--leaf);
+}
+
+/* 自製提示：滑鼠移上去（或鍵盤聚焦）立刻出現 */
+.ability[data-tip]:hover::after,
+.ability[data-tip]:focus-visible::after {
+  content: attr(data-tip);
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 4px);
+  z-index: 5;
+  width: max-content;
+  max-width: 240px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: #4a3a22;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.4;
+  pointer-events: none;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+}
+
+.stats-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 2px dashed #eadbb8;
+}
+
+.stats-row .stat {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  font-size: 11px;
+  color: var(--ink-soft);
+}
+
+.stats-row .stat b {
+  font-size: 14px;
+  color: var(--ink);
+}
+
+/* 兩段示範動畫的位置（上：主武器、下：大絕）；之後的票券在 .weapon-demo-stage 裡放 canvas */
+.weapon-demo {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.weapon-demo-title {
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--ink-soft);
+}
+
+.weapon-demo-stage {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border: 2px dashed #d8c59c;
+  border-radius: 10px;
+  background: #f4ebd2;
+  overflow: hidden;
+}
+
+.weapon-demo-stage canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
 }

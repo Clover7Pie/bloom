@@ -1,6 +1,6 @@
 // DOM 介面：標題、連線中、大廳、結算。玩家名稱一律用 textContent，避免 HTML 注入。
 import { PLAYER_COLORS } from '../client/art';
-import { WEAPON_IDS, WEAPONS, type WeaponId } from '../config';
+import { ABILITIES, ABILITY_IDS, WEAPON_IDS, WEAPONS, type WeaponId } from '../config';
 import type { MatchResult, PlayerSlot } from '../sim/types';
 
 type Child = Node | string | null | undefined | false;
@@ -43,16 +43,66 @@ export function howToPlay(): HTMLElement {
   );
 }
 
+/** 移速倍率顯示成「+15%」「−10%」「標準」。 */
+export function speedLabel(mul: number): string {
+  const pct = Math.round((mul - 1) * 100);
+  if (pct === 0) return '標準';
+  return pct > 0 ? `+${pct}%` : `\u2212${-pct}%`;
+}
+
+/**
+ * 武器資訊面板。外框與兩個示範動畫的位置只建一次，預覽換武器時只換文字部分，
+ * 之後票券放進示範位置的 canvas 才不會被重建。
+ *   .weapon-panel[data-weapon]   目前顯示的武器代號
+ *   .weapon-demo[data-demo="fire"|"ult"]   示範位置（內部的 .weapon-demo-stage 是放 canvas 的地方）
+ */
+function weaponPanel(): { el: HTMLElement; show: (id: WeaponId) => void } {
+  const info = h('div', { class: 'wp-info' });
+  const demo = (kind: 'fire' | 'ult', title: string) =>
+    h('div', { class: `weapon-demo weapon-demo-${kind}`, 'data-demo': kind }, h('div', { class: 'weapon-demo-title' }, title), h('div', { class: 'weapon-demo-stage' }));
+  const el = h('aside', { class: 'weapon-panel' }, info, demo('fire', '主武器'), demo('ult', '大絕'));
+
+  const show = (id: WeaponId) => {
+    const w = WEAPONS[id];
+    el.dataset.weapon = id;
+    const bars = h('div', { class: 'abilities' });
+    for (const a of ABILITY_IDS) {
+      const cells = h('span', { class: 'cells' });
+      for (let i = 1; i <= 5; i++) cells.append(h('i', { class: i <= w.ratings[a] ? 'on' : '' }));
+      bars.append(
+        h(
+          'div',
+          { class: 'ability', 'data-tip': ABILITIES[a].desc, tabindex: '0', role: 'img', 'aria-label': `${ABILITIES[a].desc}，${w.ratings[a]} 分（滿分 5）` },
+          h('span', { class: 'aname' }, ABILITIES[a].name),
+          cells,
+        ),
+      );
+    }
+    const stat = (label: string, value: string) => h('div', { class: 'stat' }, h('span', {}, label), h('b', {}, value));
+    info.replaceChildren(
+      h('div', { class: 'wp-head' }, h('span', { class: 'wp-name' }, w.name), h('span', { class: 'wp-role' }, w.role)),
+      h('div', { class: 'wp-text' }, h('b', {}, '主武器'), w.fireDesc),
+      h('div', { class: 'wp-text wp-ult' }, h('b', {}, `大絕・${w.ultName}`), w.ultDesc),
+      bars,
+      h('div', { class: 'stats-row' }, stat('集氣量', `${w.ultCells} 格`), stat('水量上限', String(w.waterMax)), stat('移速', speedLabel(w.speedMul))),
+    );
+  };
+  return { el, show };
+}
+
 export class Screens {
   private root = document.getElementById('ui')!;
   private toastEl = document.getElementById('toast')!;
   private toastTimer = 0;
 
   private current: string | null = null;
+  /** 大廳裡滑鼠停著的武器卡片。大廳每次重繪都重建 DOM，所以狀態放在這裡而不是 DOM 上。 */
+  private hovered: WeaponId | null = null;
 
   /** 換上新畫面；同一種畫面只是更新內容時不重播進場動畫。 */
   private mount(node: HTMLElement | null, dim = false, kind: string | null = null) {
     if (node && kind && kind === this.current) node.classList.add('still');
+    if (kind !== 'lobby') this.hovered = null;
     this.current = node ? kind : null;
     this.root.replaceChildren(...(node ? [node] : []));
     this.root.classList.toggle('dim', dim);
@@ -154,8 +204,15 @@ export class Screens {
     }
 
     // 武器卡片：自己選的那張高亮，卡片上用色點標出哪些隊友選了它
+    // 滑鼠移上去只預覽（面板換成那把），點擊才呼叫 onPick
     const mine = opts.players.find((p) => p.id === opts.selfId)?.weapon;
+    const panel = weaponPanel();
+    const preview = (id: WeaponId | null) => {
+      this.hovered = id;
+      panel.show(id ?? mine ?? WEAPON_IDS[0]);
+    };
     const grid = h('div', { class: 'weapons' });
+    const cards = new Map<WeaponId, HTMLElement>();
     for (const id of WEAPON_IDS) {
       const w = WEAPONS[id];
       const who = h('span', { class: 'who' });
@@ -165,17 +222,21 @@ export class Screens {
         d.style.background = PLAYER_COLORS[p.color % 4];
         who.append(d);
       }
-      grid.append(
-        h(
-          'button',
-          { type: 'button', class: `weapon-card${id === mine ? ' on' : ''}`, onclick: () => opts.onPick(id) },
-          h('span', { class: 'head' }, h('span', { class: 'role' }, w.role), who),
-          h('span', { class: 'wname' }, w.name),
-          h('span', { class: 'desc' }, w.fireDesc),
-          h('span', { class: 'ult' }, h('b', {}, `大絕・${w.ultName}`), w.ultDesc),
-        ),
+      const card = h(
+        'button',
+        { type: 'button', class: `weapon-card${id === mine ? ' on' : ''}`, onclick: () => opts.onPick(id) },
+        h('span', { class: 'head' }, h('span', { class: 'role' }, w.role), who),
+        h('span', { class: 'wname' }, w.name),
+        h('span', { class: 'desc' }, w.fireDesc),
+        h('span', { class: 'ult' }, h('b', {}, `大絕・${w.ultName}`), w.ultDesc),
       );
+      card.addEventListener('mouseenter', () => preview(id));
+      card.addEventListener('mouseleave', () => this.hovered === id && preview(null));
+      cards.set(id, card);
+      grid.append(card);
     }
+    // 重繪前滑鼠若停在某張卡片上，沿用那個預覽；mount 之後再用 :hover 校正（舊 DOM 被換掉時不會收到 mouseleave）
+    panel.show(this.hovered ?? mine ?? WEAPON_IDS[0]);
     const actions = opts.isHost
       ? h(
           'div',
@@ -207,13 +268,15 @@ export class Screens {
         ),
         list,
         h('div', { class: 'section-title' }, '選擇你的武器'),
-        grid,
+        h('div', { class: 'lobby-weapons' }, grid, panel.el),
         actions,
         howToPlay(),
       ),
       false,
       'lobby',
     );
+    const under = WEAPON_IDS.find((id) => cards.get(id)?.matches(':hover')) ?? null;
+    if (under !== this.hovered) preview(under);
   }
 
   results(opts: {
