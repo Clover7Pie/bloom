@@ -98,8 +98,8 @@ export function snapToAnchor(rect: Rect, screen: Size, scale: number): BlockConf
   };
 }
 
-/** 有版面檔的畫面。之後標題、大廳、結算畫面的區塊也加進來。 */
-export type LayoutScreen = 'hud';
+/** 有版面檔的畫面：HUD（canvas）與標題、大廳、結算（DOM）。 */
+export type LayoutScreen = 'hud' | 'title' | 'lobby' | 'results';
 
 /** 版面檔的內容：畫面 → 區塊代號 → 區塊設定。任何一層、任何欄位都可以缺，缺的就用內建預設。 */
 export type LayoutFile = { [S in LayoutScreen]?: { [id: string]: Partial<BlockConfig> | undefined } };
@@ -115,7 +115,11 @@ export interface BlockDef {
   id: string;
   /** 顯示在調整頁的中文名稱。 */
   label: string;
-  /** 區塊在參考畫面（1080 高）下的原始大小；小地圖的高度依地圖長寬比而定，這裡是名義值。 */
+  /**
+   * 區塊在參考畫面（1080 高）下的原始大小。
+   * HUD：小地圖的高度依地圖長寬比而定，這裡是名義值。
+   * DOM 畫面：寬度是區塊實際的固定寬度，高度是內容撐出來的名義高度（實際高度執行時量測，這裡只供調整頁預覽與測試用）。
+   */
   width: number;
   height: number;
   /** 內建預設設定：版面檔缺這個區塊時使用，在 1920×1080 下重現原本 HUD 的位置。 */
@@ -138,7 +142,43 @@ export const HUD_BLOCKS: readonly BlockDef[] = [
   { id: 'banner', label: '提示橫幅', width: 800, height: 240, fallback: { anchor: 't', x: 0, y: 280, scale: 1 } },
 ];
 
-const BLOCKS_BY_SCREEN: { [S in LayoutScreen]: readonly BlockDef[] } = { hud: HUD_BLOCKS };
+/**
+ * 標題畫面的 3 個區塊（預設排成置中的一欄，寬 560）：
+ * 遊戲名稱與標語、暱稱輸入與建立／加入按鈕、玩法說明（含底下的人數說明與版本號）。
+ */
+export const TITLE_BLOCKS: readonly BlockDef[] = [
+  { id: 'logo', label: '遊戲名稱與標語', width: 560, height: 182, fallback: { anchor: 't', x: 0, y: 150, scale: 1 } },
+  { id: 'entry', label: '暱稱輸入與按鈕', width: 560, height: 347, fallback: { anchor: 't', x: 0, y: 348, scale: 1 } },
+  { id: 'howto', label: '玩法說明', width: 560, height: 213, fallback: { anchor: 't', x: 0, y: 711, scale: 1 } },
+];
+
+/**
+ * 大廳的 6 個區塊：左邊一欄是房號區、玩家列表、武器卡片區、按鈕列、玩法說明，
+ * 右邊是武器資訊面板（整個 weaponPanel() 的內容）。
+ */
+export const LOBBY_BLOCKS: readonly BlockDef[] = [
+  { id: 'room', label: '房號區', width: 480, height: 199, fallback: { anchor: 'tl', x: 232, y: 50, scale: 1 } },
+  { id: 'players', label: '玩家列表', width: 604, height: 146, fallback: { anchor: 'tl', x: 728, y: 50, scale: 1 } },
+  { id: 'weapons', label: '武器卡片區', width: 1100, height: 434, fallback: { anchor: 'tl', x: 232, y: 265, scale: 1 } },
+  { id: 'panel', label: '武器資訊面板', width: 340, height: 779, fallback: { anchor: 'tl', x: 1348, y: 50, scale: 1 } },
+  { id: 'actions', label: '按鈕列', width: 1100, height: 93, fallback: { anchor: 'tl', x: 232, y: 715, scale: 1 } },
+  { id: 'howto', label: '玩法說明', width: 1100, height: 160, fallback: { anchor: 'tl', x: 232, y: 824, scale: 1 } },
+];
+
+/** 結算畫面的 3 個區塊（預設排成置中的一欄，寬 760）：星等與淨化率、玩家成績表、按鈕列（含提示文字）。 */
+export const RESULTS_BLOCKS: readonly BlockDef[] = [
+  { id: 'summary', label: '星等與淨化率', width: 760, height: 222, fallback: { anchor: 't', x: 0, y: 200, scale: 1 } },
+  { id: 'table', label: '玩家成績表', width: 760, height: 261, fallback: { anchor: 't', x: 0, y: 438, scale: 1 } },
+  { id: 'actions', label: '按鈕列', width: 760, height: 93, fallback: { anchor: 't', x: 0, y: 715, scale: 1 } },
+];
+
+/** 全部畫面的區塊代號表：畫面 → 區塊定義。調整頁就是從這裡列出所有可調整的區塊。 */
+export const SCREEN_BLOCKS: { [S in LayoutScreen]: readonly BlockDef[] } = {
+  hud: HUD_BLOCKS,
+  title: TITLE_BLOCKS,
+  lobby: LOBBY_BLOCKS,
+  results: RESULTS_BLOCKS,
+};
 
 function isFiniteNumber(v: unknown): v is number {
   return typeof v === 'number' && Number.isFinite(v);
@@ -149,7 +189,7 @@ function isFiniteNumber(v: unknown): v is number {
  * 數字不是有限值、縮放倍率不是正數）時，那個欄位用內建預設值，不會讓畫面壞掉。
  */
 export function getBlockConfig(file: LayoutFile, screen: LayoutScreen, id: string): BlockConfig {
-  const def = BLOCKS_BY_SCREEN[screen].find((b) => b.id === id);
+  const def = SCREEN_BLOCKS[screen].find((b) => b.id === id);
   if (!def) throw new Error(`未知的區塊：${screen}/${id}`);
   const fallback = def.fallback;
   const entry = file[screen]?.[id];
@@ -160,4 +200,9 @@ export function getBlockConfig(file: LayoutFile, screen: LayoutScreen, id: strin
     y: isFiniteNumber(entry.y) ? entry.y : fallback.y,
     scale: isFiniteNumber(entry.scale) && entry.scale > 0 ? entry.scale : fallback.scale,
   };
+}
+
+/** 區塊換成 CSS 定位所需的數字：左上角座標（像素）與縮放（相對於區塊原始寬度）。 */
+export function blockCss(rect: Rect, baseWidth: number): { left: number; top: number; scale: number } {
+  return { left: rect.x, top: rect.y, scale: baseWidth > 0 ? rect.w / baseWidth : 1 };
 }
