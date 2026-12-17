@@ -1,7 +1,11 @@
 // DOM 介面：標題、連線中、大廳、結算。玩家名稱一律用 textContent，避免 HTML 注入。
 import { PLAYER_COLORS } from '../client/art';
-import { WEAPON_IDS, WEAPONS, type WeaponId } from '../config';
+import { mountDemoPanel } from '../client/demoPanel';
+import { ABILITIES, ABILITY_IDS, WEAPON_IDS, WEAPONS, type WeaponId } from '../config';
 import type { MatchResult, PlayerSlot } from '../sim/types';
+import { APP_VERSION } from '../version';
+import type { LayoutScreen } from './layout';
+import { createBlock, createStage, watchStage } from './stage';
 
 type Child = Node | string | null | undefined | false;
 
@@ -16,6 +20,16 @@ function h<K extends keyof HTMLElementTagNameMap>(
     else if (k === 'class') el.className = v as string;
     else if (v !== undefined) el.setAttribute(k, v as string);
   }
+  for (const c of children) {
+    if (c === null || c === undefined || c === false) continue;
+    el.append(typeof c === 'string' ? document.createTextNode(c) : c);
+  }
+  return el;
+}
+
+/** 一個放卡片底色的區塊（標題、大廳、結算的區塊都用它）。 */
+function block(screen: LayoutScreen, id: string, ...children: Child[]): HTMLElement {
+  const el = createBlock(screen, id, 'card');
   for (const c of children) {
     if (c === null || c === undefined || c === false) continue;
     el.append(typeof c === 'string' ? document.createTextNode(c) : c);
@@ -43,19 +57,81 @@ export function howToPlay(): HTMLElement {
   );
 }
 
+/** 移速倍率顯示成「+15%」「−10%」「標準」。 */
+export function speedLabel(mul: number): string {
+  const pct = Math.round((mul - 1) * 100);
+  if (pct === 0) return '標準';
+  return pct > 0 ? `+${pct}%` : `\u2212${-pct}%`;
+}
+
+/**
+ * 武器資訊面板。外框與兩個示範動畫的位置只建一次，預覽換武器時只換文字部分，
+ * 之後票券放進示範位置的 canvas 才不會被重建。
+ *   .weapon-panel[data-weapon]   目前顯示的武器代號
+ *   .weapon-demo[data-demo="fire"|"ult"]   示範位置（內部的 .weapon-demo-stage 是放 canvas 的地方）
+ */
+function weaponPanel(): { el: HTMLElement; show: (id: WeaponId) => void } {
+  const info = h('div', { class: 'wp-info' });
+  const demo = (kind: 'fire' | 'ult', title: string) =>
+    h('div', { class: `weapon-demo weapon-demo-${kind}`, 'data-demo': kind }, h('div', { class: 'weapon-demo-title' }, title), h('div', { class: 'weapon-demo-stage' }));
+  const el = h('aside', { class: 'weapon-panel' }, info, demo('fire', '主武器'), demo('ult', '大絕'));
+
+  const demos = mountDemoPanel(el); // 兩段示範：面板離開畫面（換畫面、開局）後會自己停止
+
+  const show = (id: WeaponId) => {
+    const w = WEAPONS[id];
+    el.dataset.weapon = id;
+    demos.setWeapon(id);
+    const bars = h('div', { class: 'abilities' });
+    for (const a of ABILITY_IDS) {
+      const cells = h('span', { class: 'cells' });
+      for (let i = 1; i <= 5; i++) cells.append(h('i', { class: i <= w.ratings[a] ? 'on' : '' }));
+      bars.append(
+        h(
+          'div',
+          { class: 'ability', 'data-tip': ABILITIES[a].desc, tabindex: '0', role: 'img', 'aria-label': `${ABILITIES[a].desc}，${w.ratings[a]} 分（滿分 5）` },
+          h('span', { class: 'aname' }, ABILITIES[a].name),
+          cells,
+        ),
+      );
+    }
+    const stat = (label: string, value: string) => h('div', { class: 'stat' }, h('span', {}, label), h('b', {}, value));
+    info.replaceChildren(
+      h('div', { class: 'wp-head' }, h('span', { class: 'wp-name' }, w.name), h('span', { class: 'wp-role' }, w.role)),
+      h('div', { class: 'wp-text' }, h('b', {}, '主武器'), w.fireDesc),
+      h('div', { class: 'wp-text wp-ult' }, h('b', {}, `大絕・${w.ultName}`), w.ultDesc),
+      bars,
+      h('div', { class: 'stats-row' }, stat('集氣量', `${w.ultCells} 格`), stat('水量上限', String(w.waterMax)), stat('移速', speedLabel(w.speedMul))),
+    );
+  };
+  return { el, show };
+}
+
 export class Screens {
   private root = document.getElementById('ui')!;
   private toastEl = document.getElementById('toast')!;
   private toastTimer = 0;
 
   private current: string | null = null;
+  /** 大廳裡滑鼠停著的武器卡片。大廳每次重繪都重建 DOM，所以狀態放在這裡而不是 DOM 上。 */
+  private hovered: WeaponId | null = null;
+  /** 每次換畫面就加一，讓舊大廳留下的滑鼠校正監聽器失效。 */
+  private mountGen = 0;
+  /** 目前舞台的版面監聽（視窗大小、區塊高度變化時重排）；換畫面時停掉。 */
+  private unwatchStage: (() => void) | null = null;
 
   /** 換上新畫面；同一種畫面只是更新內容時不重播進場動畫。 */
   private mount(node: HTMLElement | null, dim = false, kind: string | null = null) {
     if (node && kind && kind === this.current) node.classList.add('still');
+    if (kind !== 'lobby') this.hovered = null;
+    this.mountGen++;
     this.current = node ? kind : null;
+    this.unwatchStage?.();
+    this.unwatchStage = null;
     this.root.replaceChildren(...(node ? [node] : []));
     this.root.classList.toggle('dim', dim);
+    // 標題、大廳、結算是舞台：放進文件之後才量得到區塊大小，由版面檔排好位置
+    if (node?.classList.contains('stage')) this.unwatchStage = watchStage(node, node.dataset.screen as LayoutScreen);
   }
 
   hide() {
@@ -89,21 +165,22 @@ export class Screens {
     codeInput.addEventListener('keydown', (e) => e.key === 'Enter' && join.click());
     nameInput.addEventListener('keydown', (e) => e.key === 'Enter' && (opts.room ? join : create).click());
 
-    const card = h(
-      'div',
-      { class: 'card' },
-      h('div', { class: 'logo' }, h('h1', {}, '綻放'), h('div', { class: 'en' }, 'BLOOM'), h('div', { class: 'tag' }, '一起把枯萎的大地，噴成一片花海。')),
-      h('label', {}, '暱稱'),
-      nameInput,
-      opts.room ? null : h('div', { class: 'row' }, create),
-      h('div', { class: 'divider' }, opts.room ? '朋友邀請你加入' : '或是加入朋友的房間'),
-      codeInput,
-      h('div', { class: 'row' }, join),
-      opts.room ? h('div', { class: 'row' }, h('button', { type: 'button', class: 'secondary small', onclick: () => !needName() && opts.onCreate(nameOf()) }, '改成自己建立房間')) : null,
-      howToPlay(),
-      h('div', { class: 'footer' }, '1–4 人線上合作・瀏覽器直接連線'),
-    );
-    this.mount(card, false, 'title');
+    const stage = createStage('title', [
+      block('title', 'logo', h('div', { class: 'logo' }, h('h1', {}, '綻放'), h('div', { class: 'en' }, 'BLOOM'), h('div', { class: 'tag' }, '一起把枯萎的大地，噴成一片花海。'))),
+      block(
+        'title',
+        'entry',
+        h('label', {}, '暱稱'),
+        nameInput,
+        opts.room ? null : h('div', { class: 'row' }, create),
+        h('div', { class: 'divider' }, opts.room ? '朋友邀請你加入' : '或是加入朋友的房間'),
+        codeInput,
+        h('div', { class: 'row' }, join),
+        opts.room ? h('div', { class: 'row' }, h('button', { type: 'button', class: 'secondary small', onclick: () => !needName() && opts.onCreate(nameOf()) }, '改成自己建立房間')) : null,
+      ),
+      block('title', 'howto', howToPlay(), h('div', { class: 'footer' }, '1–4 人線上合作・瀏覽器直接連線'), h('div', { class: 'version' }, `v${APP_VERSION}`)),
+    ]);
+    this.mount(stage, false, 'title');
     (opts.room && opts.name ? join : nameInput).focus();
   }
 
@@ -145,7 +222,7 @@ export class Screens {
           'li',
           {},
           dot,
-          h('span', {}, p.name),
+          h('span', { class: 'pname' }, p.name),
           p.id === opts.selfId ? h('span', { class: 'you' }, '（你）') : null,
           p.id === opts.hostId ? h('span', { class: 'badge' }, '房主') : null,
           h('span', { class: 'pick' }, WEAPONS[p.weapon].name),
@@ -154,8 +231,15 @@ export class Screens {
     }
 
     // 武器卡片：自己選的那張高亮，卡片上用色點標出哪些隊友選了它
+    // 滑鼠移上去只預覽（面板換成那把），點擊才呼叫 onPick
     const mine = opts.players.find((p) => p.id === opts.selfId)?.weapon;
+    const panel = weaponPanel();
+    const preview = (id: WeaponId | null) => {
+      this.hovered = id;
+      panel.show(id ?? mine ?? WEAPON_IDS[0]);
+    };
     const grid = h('div', { class: 'weapons' });
+    const cards = new Map<WeaponId, HTMLElement>();
     for (const id of WEAPON_IDS) {
       const w = WEAPONS[id];
       const who = h('span', { class: 'who' });
@@ -165,17 +249,22 @@ export class Screens {
         d.style.background = PLAYER_COLORS[p.color % 4];
         who.append(d);
       }
-      grid.append(
-        h(
-          'button',
-          { type: 'button', class: `weapon-card${id === mine ? ' on' : ''}`, onclick: () => opts.onPick(id) },
-          h('span', { class: 'head' }, h('span', { class: 'role' }, w.role), who),
-          h('span', { class: 'wname' }, w.name),
-          h('span', { class: 'desc' }, w.fireDesc),
-          h('span', { class: 'ult' }, h('b', {}, `大絕・${w.ultName}`), w.ultDesc),
-        ),
+      const card = h(
+        'button',
+        { type: 'button', class: `weapon-card${id === mine ? ' on' : ''}`, onclick: () => opts.onPick(id) },
+        h('span', { class: 'head' }, h('span', { class: 'role' }, w.role), who),
+        h('span', { class: 'wname' }, w.name),
+        h('span', { class: 'desc' }, w.fireDesc),
+        h('span', { class: 'ult' }, h('b', {}, `大絕・${w.ultName}`), w.ultDesc),
       );
+      card.addEventListener('mouseenter', () => preview(id));
+      card.addEventListener('mouseleave', () => this.hovered === id && preview(null));
+      cards.set(id, card);
+      grid.append(card);
     }
+    // 重繪前滑鼠若停在某張卡片上，沿用那個預覽；重繪後滑鼠第一次移動時再校正
+    // （舊 DOM 被換掉時不會收到 mouseleave；剛插入的元素也還沒有 :hover 狀態，不能立刻用它判斷）
+    panel.show(this.hovered ?? mine ?? WEAPON_IDS[0]);
     const actions = opts.isHost
       ? h(
           'div',
@@ -185,34 +274,48 @@ export class Screens {
         )
       : h(
           'div',
-          {},
+          { class: 'row guest-row' },
           h('div', { class: 'waiting' }, '等待房主開始遊戲…'),
-          h('div', { class: 'row' }, h('button', { type: 'button', class: 'secondary', onclick: opts.onLeave }, '離開房間')),
+          h('button', { type: 'button', class: 'secondary', onclick: opts.onLeave }, '離開房間'),
         );
     this.mount(
-      h(
-        'div',
-        { class: 'card wide lobby' },
-        h('h2', {}, '大廳'),
-        h(
-          'div',
-          { class: 'room-code' },
-          h('div', {}, h('div', { class: 'label' }, '房號（告訴朋友，或分享連結）'), h('div', { class: 'value' }, opts.code)),
+      createStage('lobby', [
+        block(
+          'lobby',
+          'room',
+          h('h2', {}, '大廳'),
           h(
             'div',
-            { class: 'actions' },
-            h('button', { type: 'button', class: 'secondary small', onclick: opts.onCopyCode }, '複製房號'),
-            h('button', { type: 'button', class: 'small', onclick: opts.onCopyLink }, '複製邀請連結'),
+            { class: 'room-code' },
+            h('div', {}, h('div', { class: 'label' }, '房號（告訴朋友，或分享連結）'), h('div', { class: 'value' }, opts.code)),
+            h(
+              'div',
+              { class: 'actions' },
+              h('button', { type: 'button', class: 'secondary small', onclick: opts.onCopyCode }, '複製房號'),
+              h('button', { type: 'button', class: 'small', onclick: opts.onCopyLink }, '複製邀請連結'),
+            ),
           ),
         ),
-        list,
-        h('div', { class: 'section-title' }, '選擇你的武器'),
-        grid,
-        actions,
-        howToPlay(),
-      ),
+        block('lobby', 'players', list),
+        block('lobby', 'weapons', h('div', { class: 'section-title' }, '選擇你的武器'), grid),
+        // 武器資訊面板：整個 weaponPanel() 的元素原樣放進區塊，不改它的內部結構
+        block('lobby', 'panel', panel.el),
+        block('lobby', 'actions', actions),
+        block('lobby', 'howto', howToPlay()),
+      ]),
       false,
       'lobby',
+    );
+    const gen = this.mountGen;
+    document.addEventListener(
+      'pointermove',
+      (e) => {
+        if (gen !== this.mountGen) return; // 這之後又重繪或換了畫面
+        const el = e.target instanceof Element ? e.target.closest('.weapon-card') : null;
+        const under = WEAPON_IDS.find((id) => cards.get(id) === el) ?? null;
+        if (under !== this.hovered) preview(under);
+      },
+      { once: true },
     );
   }
 
@@ -275,25 +378,31 @@ export class Screens {
       );
     }
     this.mount(
-      h(
-        'div',
-        { class: 'card wide' },
-        h(
-          'div',
-          { class: 'result-head' },
-          h('p', { class: `verdict ${r.cleared ? 'win' : 'lose'}` }, r.cleared ? '大地綻放了！' : '還差一點點…'),
-          stars,
-          h('div', { class: 'coverage' }, '淨化率 ', h('b', {}, `${(r.coverage * 100).toFixed(1)}%`), r.cleared ? '' : '（過關需要 70%）'),
+      createStage('results', [
+        block(
+          'results',
+          'summary',
+          h(
+            'div',
+            { class: 'result-head' },
+            h('p', { class: `verdict ${r.cleared ? 'win' : 'lose'}` }, r.cleared ? '大地綻放了！' : '還差一點點…'),
+            stars,
+            h('div', { class: 'coverage' }, '淨化率 ', h('b', {}, `${(r.coverage * 100).toFixed(1)}%`), r.cleared ? '' : '（過關需要 70%）'),
+          ),
         ),
-        table,
-        opts.note ? h('div', { class: 'note' }, opts.note) : null,
-        h(
-          'div',
-          { class: 'row' },
-          h('button', { type: 'button', class: 'secondary', onclick: opts.onLeave }, '離開'),
-          h('button', { type: 'button', onclick: opts.onAgain }, opts.againLabel),
+        block('results', 'table', table),
+        block(
+          'results',
+          'actions',
+          opts.note ? h('div', { class: 'note' }, opts.note) : null,
+          h(
+            'div',
+            { class: 'row' },
+            h('button', { type: 'button', class: 'secondary', onclick: opts.onLeave }, '離開'),
+            h('button', { type: 'button', onclick: opts.onAgain }, opts.againLabel),
+          ),
         ),
-      ),
+      ]),
       true,
       'results',
     );

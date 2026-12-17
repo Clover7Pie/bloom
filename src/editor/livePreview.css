@@ -1,0 +1,40 @@
+/* 調整頁右側面板：吞吐量表格與示範預覽。只用 editor.css 已有的顏色變數。 */
+.ed-main { display: flex; gap: 16px; align-items: flex-start; padding-right: 20px; }
+.ed-col { flex: 1; min-width: 0; }
+.ed-aside {
+  width: 340px; flex: none; margin-top: 12px;
+  position: sticky; top: 62px; max-height: calc(100vh - 74px); overflow-y: auto;
+  display: flex; flex-direction: column; gap: 12px;
+}
+.ed-aside[hidden] { display: none; }
+.ed-aside section { padding: 10px 14px 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
+.ed-aside h2 { margin: 0 0 6px; font-size: 15px; }
+@media (max-width: 1100px) {
+  .ed-main { flex-direction: column; padding-right: 0; }
+  .ed-col { width: 100%; }
+  .ed-aside { width: auto; position: static; max-height: none; margin: 0 20px 20px; align-self: stretch; }
+}
+
+.bal-status { min-height: 20px; font-size: 13px; color: var(--muted); }
+.bal-status.ok { color: var(--accent); font-weight: 600; }
+.bal-status.bad { color: var(--danger); font-weight: 600; }
+.bal-status.busy { color: #8a5a00; font-weight: 600; }
+.bal.computing .bal-body { opacity: 0.5; }
+.bal-table { width: 100%; border-collapse: collapse; font-size: 14px; margin-top: 4px; }
+.bal-table th { text-align: left; font-weight: 600; color: var(--muted); font-size: 12px; padding: 2px 6px; border-bottom: 1px solid var(--line); }
+.bal-table td { padding: 3px 6px; border-bottom: 1px solid #eeebdf; }
+.bal-table th:nth-child(n + 2), .bal-table td.num { text-align: right; font-variant-numeric: tabular-nums; }
+.bal-table tr.out td { background: #fde7e4; color: var(--danger); font-weight: 600; }
+.bal-range { margin-top: 6px; font-size: 12px; color: var(--muted); }
+
+.dp-hint { font-size: 13px; color: var(--muted); margin-bottom: 6px; }
+.dp-panel { display: flex; flex-direction: column; gap: 8px; }
+.dp-panel[hidden] { display: none; }
+.dp .weapon-demo { display: flex; flex-direction: column; gap: 4px; }
+.dp .weapon-demo-title { font-size: 12px; font-weight: 700; color: var(--muted); }
+.dp .weapon-demo-stage {
+  width: 100%; aspect-ratio: 16 / 9; border: 2px dashed var(--line); border-radius: 8px; background: #f4ebd2; overflow: hidden;
+}
+.dp .weapon-demo-stage canvas { display: block; width: 100%; height: 100%; }
+.dp .weapon-demo-stage.has-demo { border-style: solid; border-color: #6b5a3a; background: #2d2418; }
+.dp .weapon-demo-placeholder { display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; font-size: 13px; font-weight: 700; color: #b9a679; }

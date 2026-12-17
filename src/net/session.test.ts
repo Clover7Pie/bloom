@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { CONFIG, WEAPONS } from '../config';
+import { APP_VERSION } from '../version';
 import { addEnemy } from '../sim/sim';
 import { IDLE_INPUT, type PlayerInput } from '../sim/types';
 import { ClientSession } from './client';
@@ -53,6 +54,53 @@ describe('大廳', () => {
     expect(late.closedReason).toBe('in-game');
   });
 
+  it('版本號相同的客戶端照常加入', () => {
+    const net = new MemoryNetwork();
+    const endpoint = net.listen();
+    const host = new HostSession(endpoint, '房主', { seed: 42, version: '1.2.3' });
+    const client = new ClientSession(net.connect(endpoint), '小明', undefined, undefined, '1.2.3');
+    net.flush();
+    expect(client.phase).toBe('lobby');
+    expect(client.closedReason).toBeNull();
+    expect(host.lobby.map((p) => p.name)).toEqual(['房主', '小明']);
+  });
+
+  it('版本號不同的客戶端被拒絕，關閉原因是版本不同並帶有房主的版本號，大廳名單不變', () => {
+    const net = new MemoryNetwork();
+    const endpoint = net.listen();
+    const host = new HostSession(endpoint, '房主', { seed: 42, version: '1.2.3' });
+    const old = new ClientSession(net.connect(endpoint), '舊版', undefined, undefined, '1.2.2');
+    net.flush();
+    expect(old.phase).toBe('closed');
+    expect(old.closedReason).toBe('version');
+    expect(old.hostVersion).toBe('1.2.3');
+    expect(host.lobby.map((p) => p.name)).toEqual(['房主']);
+  });
+
+  it('被擋下的客戶端不影響其他人加入', () => {
+    const net = new MemoryNetwork();
+    const endpoint = net.listen();
+    const host = new HostSession(endpoint, '房主', { seed: 42, version: '1.2.3' });
+    new ClientSession(net.connect(endpoint), '舊版', undefined, undefined, '1.2.2');
+    const ok = new ClientSession(net.connect(endpoint), '新版', undefined, undefined, '1.2.3');
+    net.flush();
+    expect(ok.phase).toBe('lobby');
+    expect(host.lobby.map((p) => p.name)).toEqual(['房主', '新版']);
+  });
+
+  it('沒有帶版本號的舊版客戶端也會被擋下', () => {
+    const net = new MemoryNetwork();
+    const endpoint = net.listen();
+    const host = new HostSession(endpoint, '房主', { seed: 42, version: '1.2.3' });
+    const raw = net.connect(endpoint);
+    const replies: unknown[] = [];
+    raw.onMessage((m) => replies.push(m));
+    raw.send({ t: 'hello', name: '遠古版' });
+    net.flush();
+    expect(replies).toEqual([{ t: 'reject', reason: 'version', hostVersion: '1.2.3' }]);
+    expect(host.lobby.map((p) => p.name)).toEqual(['房主']);
+  });
+
   it('客戶端離開大廳後，名單會更新', () => {
     const { net, host, clients } = setup(['小明', '小華']);
     clients[0].close();
@@ -91,7 +139,7 @@ describe('選武器', () => {
     const endpoint = net.listen();
     const host = new HostSession(endpoint, '房主', { seed: 1 });
     const evil: Link = net.connect(endpoint);
-    evil.send({ t: 'hello', name: '壞人', w: 'laser' });
+    evil.send({ t: 'hello', name: '壞人', v: APP_VERSION, w: 'laser' });
     net.flush();
     expect(host.lobby[1].weapon).toBe('can');
     for (const w of ['laser', 42, null, { x: 1 }, '__proto__']) evil.send({ t: 'pick', w });
@@ -561,7 +609,7 @@ describe('不可信的客戶端訊息', () => {
     const endpoint = net.listen();
     const host = new HostSession(endpoint, '房主', { seed: 1 });
     const evil: Link = net.connect(endpoint);
-    evil.send({ t: 'hello', name: { x: 1 }, w: 'balloon' });
+    evil.send({ t: 'hello', name: { x: 1 }, v: APP_VERSION, w: 'balloon' });
     net.flush();
     host.start();
     net.flush();

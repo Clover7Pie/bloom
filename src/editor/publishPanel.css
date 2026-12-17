@@ -1,0 +1,24 @@
+/* 發布按鈕與確認視窗（只用 editor.css 已有的顏色變數，不改動 editor.css） */
+.pub-overlay {
+  position: fixed; inset: 0; z-index: 100; display: flex; align-items: center; justify-content: center;
+  background: rgba(30, 34, 26, 0.55);
+}
+.pub-dialog {
+  width: min(720px, 94vw); max-height: 88vh; overflow: auto; padding: 20px 24px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 12px 40px rgba(0, 0, 0, 0.3);
+}
+.pub-dialog h2 { margin: 0 0 4px; font-size: 20px; }
+.pub-dialog h3 { margin: 16px 0 6px; font-size: 15px; }
+.pub-dialog ul { margin: 0; padding-left: 20px; }
+.pub-dialog li { margin: 3px 0; }
+.pub-sub { color: var(--muted); font-size: 14px; }
+.pub-checks { list-style: none; padding-left: 0 !important; }
+.pub-checks li { padding: 4px 8px; border-radius: 5px; }
+.pub-checks li.ok::before { content: '✓ '; color: var(--accent); font-weight: 700; }
+.pub-checks li.bad { background: #fde7e4; color: var(--danger); }
+.pub-checks li.bad::before { content: '✗ '; font-weight: 700; }
+.pub-checks .pub-detail { display: block; margin-left: 18px; font-size: 13px; }
+.pub-error { margin: 12px 0; padding: 10px 14px; border-radius: 6px; background: #fde7e4; border: 1px solid var(--danger); color: var(--danger); white-space: pre-wrap; }
+.pub-hint { margin: 8px 0 0; padding: 8px 12px; border-radius: 6px; background: var(--changed); border: 1px solid var(--changed-line); }
+.pub-done { margin: 12px 0; padding: 10px 14px; border-radius: 6px; background: #e3f2e5; border: 1px solid var(--accent); }
+.pub-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px; }

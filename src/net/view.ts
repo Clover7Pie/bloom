@@ -2,7 +2,8 @@
 import type { WeaponId } from '../config';
 import type { Ground } from '../sim/ground';
 import type { MapDef } from '../sim/map';
-import type { Buff, EnemyKind, GameEvent, MatchResult, PlayerInput, PlayerSlot, SummonKind, ZoneKind } from '../sim/types';
+import type { Buff, EnemyKind, GameEvent, GameState, MatchResult, PlayerInput, PlayerSlot, Projectile, SummonKind, ZoneKind } from '../sim/types';
+import { summonMaxHp } from '../sim/weapons';
 
 export interface ViewPlayer extends PlayerSlot {
   x: number;
@@ -88,8 +89,31 @@ export interface View {
   timeLeft: number;
 }
 
+/** 彈體飛行的進度 0..1（水球畫拋物線用）。 */
+export const progressOf = (b: Projectile) => (b.maxLife > 0 ? Math.max(0, Math.min(1, 1 - b.life / b.maxLife)) : 1);
+
+/** 從模擬狀態組出畫面需要的資料。房主的會話和武器示範共用；selfId 是鏡頭跟隨與閃紅的那個玩家。 */
+export function buildView(game: GameState, selfId: string): View {
+  return {
+    map: game.map,
+    ground: game.ground,
+    selfId,
+    players: game.players.map((p) => ({ ...p, buff: p.buff ? { ...p.buff } : null, invulnerable: p.invulnLeft > 0 || p.dash !== null, dashing: p.dash !== null })),
+    enemies: game.enemies.map((e) => ({ id: e.id, kind: e.kind, x: e.x, y: e.y, hp: e.hp, slow: e.slow, rooted: e.rootLeft > 0, vulnerable: e.vulnLeft > 0 })),
+    nests: game.nests.map((n) => ({ id: n.id, x: n.x, y: n.y, hp: n.hp, maxHp: n.maxHp, alive: n.alive, noSpawn: n.alive && n.noSpawnLeft > 0, stalled: n.alive && n.stallLeft > 0 })),
+    spores: game.spores.map((s) => ({ id: s.id, x: s.x, y: s.y })),
+    balloons: game.projectiles
+      .filter((b) => b.kind === 'balloon')
+      .map((b) => ({ id: b.id, x: b.x, y: b.y, progress: progressOf(b), falling: b.falling })),
+    zones: game.zones.map((z) => ({ id: z.id, kind: z.kind, x: z.x, y: z.y, r: z.r, left: z.left })),
+    bubbles: game.projectiles.filter((b) => b.kind === 'bubble').map((b) => ({ id: b.id, x: b.x, y: b.y })),
+    summons: game.summons.map((s) => ({ id: s.id, kind: s.kind, x: s.x, y: s.y, hp: s.hp, maxHp: summonMaxHp(s.kind), left: s.left, aim: s.aim, firing: s.firing, owner: s.owner })),
+    timeLeft: game.timeLeft,
+  };
+}
+
 export type SessionPhase = 'connecting' | 'lobby' | 'playing' | 'results' | 'closed';
-export type CloseReason = 'host-left' | 'full' | 'in-game' | 'error';
+export type CloseReason = 'host-left' | 'full' | 'in-game' | 'version' | 'error';
 
 /** 介面層只透過這個介面操作連線，不管自己是房主還是客戶端。 */
 export interface GameSession {

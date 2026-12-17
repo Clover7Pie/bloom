@@ -1,9 +1,25 @@
-// 畫面上的 HUD：計時、淨化率、自己的狀態、隊伍、小地圖、提示橫幅。
+// 畫面上的 HUD：計時、淨化率、自己的狀態、隊伍、小地圖、提示橫幅、操作說明。
 import { CONFIG, WEAPONS } from '../config';
 import type { View } from '../net/view';
 import { BLOCKED, PURIFIED } from '../sim/ground';
 import { PALETTE, PLAYER_COLORS } from './art';
 import { roundRect, type Renderer } from './renderer';
+import layoutJson from '../ui/layout.json';
+import { currentLayout, getBlockConfig, HUD_BLOCKS, MINIMAP_PAD, MINIMAP_WIDTH, resolveBlock, type LayoutFile, type Rect, type Size } from '../ui/layout';
+
+const LAYOUT = layoutJson as LayoutFile;
+
+/** 小地圖區塊的高度：寬度固定，高度依地圖長寬比而定。 */
+export function minimapHeight(map: { width: number; height: number }): number {
+  return (MINIMAP_WIDTH * map.height) / map.width + MINIMAP_PAD * 2;
+}
+
+/** HUD 區塊在畫面上的實際矩形（版面取目前生效的版面）。height 不給就用區塊的名義高度。調整頁預覽也用它找出區塊位置。 */
+export function hudBlockRect(id: string, screen: Size, height?: number): Rect {
+  const def = HUD_BLOCKS.find((b) => b.id === id)!;
+  const base = { width: def.width, height: height ?? def.height };
+  return resolveBlock(getBlockConfig(currentLayout(LAYOUT), 'hud', id), base, screen);
+}
 
 const FONT = '"Noto Sans TC", "Microsoft JhengHei", "PingFang TC", sans-serif';
 
@@ -22,6 +38,8 @@ export class Hud {
   private banners: Banner[] = [];
   private elapsed = 0;
   private dryTip = 0;
+  /** 讓操作說明一直顯示（調整頁預覽用，不然 9 秒後它就消失、沒辦法擺位置）。 */
+  holdHelp = false;
 
   constructor(private r: Renderer) {}
 
@@ -59,22 +77,21 @@ export class Hud {
       ctx.fillRect(0, 0, W, H);
     }
 
-    this.drawTopBar(view, W);
-    this.drawSelf(view, H);
-    this.drawTeam(view);
-    this.drawMinimap(view, W);
-    this.drawBanners(W, H, dt);
+    // 每個區塊都以「區塊原點＋縮放」繪製，位置與大小由版面檔經換算函式決定
+    const screen = { width: W, height: H };
+    this.block('timer', screen, undefined, () => this.drawTimer(view));
+    this.block('coverage', screen, undefined, () => this.drawCoverage(view));
+    this.block('self', screen, undefined, () => this.drawSelf(view));
+    this.block('team', screen, undefined, () => this.drawTeam(view));
+    this.block('minimap', screen, minimapHeight(view.map), () => this.drawMinimap(view));
+    this.block('banner', screen, undefined, () => this.drawBanners(dt));
+    if (this.holdHelp || this.elapsed < 9) this.block('help', screen, undefined, () => this.drawHelp());
 
     const self = view.players.find((p) => p.id === view.selfId);
     if (self?.downed) {
       ctx.fillStyle = 'rgba(20,10,5,0.35)';
       ctx.fillRect(0, 0, W, H);
       this.centerText(`倒地了！${Math.ceil(self.respawnTimer)} 秒後在出生點復活`, W / 2, H / 2 + 60, 26, '#ffffff');
-    }
-    if (this.elapsed < 9) {
-      ctx.globalAlpha = Math.min(1, (9 - this.elapsed) / 1.5);
-      this.pill('WASD 移動　左鍵 攻擊　Shift 潛入草叢（補水・隱身）　E 施放大絕', W / 2, H - 120, 15);
-      ctx.globalAlpha = 1;
     }
     if (this.dryTip > 0) {
       this.dryTip -= dt;
@@ -84,24 +101,51 @@ export class Hud {
     }
   }
 
-  private drawTopBar(view: View, W: number) {
+  /**
+   * 把一個區塊畫在版面檔決定的位置：座標原點移到區塊左上角、依畫面高度與縮放倍率等比放大縮小，
+   * draw 裡面就用區塊自己的座標（0,0 到區塊原始大小）繪製。height 不給就用區塊的名義高度。
+   */
+  private block(id: string, screen: { width: number; height: number }, height: number | undefined, draw: () => void) {
+    const def = HUD_BLOCKS.find((b) => b.id === id)!;
+    const baseWidth = def.width;
+    const rect = hudBlockRect(id, screen, height);
+    const ctx = this.r.ctx;
+    ctx.save();
+    ctx.translate(rect.x, rect.y);
+    ctx.scale(rect.w / baseWidth, rect.w / baseWidth);
+    draw();
+    ctx.restore();
+  }
+
+  /** 操作說明區塊（大小 520×35）：開局 9 秒內顯示，最後 1.5 秒淡出；調整頁預覽讓它一直顯示。 */
+  private drawHelp() {
+    const ctx = this.r.ctx;
+    ctx.globalAlpha = this.holdHelp ? 1 : Math.min(1, (9 - this.elapsed) / 1.5);
+    this.pill('WASD 移動　左鍵 攻擊　Shift 潛入草叢（補水・隱身）　E 施放大絕', 260, 23, 15);
+    ctx.globalAlpha = 1;
+  }
+
+  /** 計時器區塊（原點在區塊左上角，大小 124×42）。 */
+  private drawTimer(view: View) {
     const ctx = this.r.ctx;
     const t = Math.max(0, view.timeLeft);
     const mm = Math.floor(Math.ceil(t) / 60);
     const ss = Math.ceil(t) % 60;
     const rush = t <= CONFIG.finalRushSeconds;
-    const cx = W / 2;
-    // 計時
     ctx.fillStyle = rush ? `rgba(160,30,40,${0.75 + Math.sin(this.elapsed * 8) * 0.15})` : 'rgba(30,22,14,0.72)';
-    roundRect(ctx, cx - 62, 12, 124, 42, 21);
+    roundRect(ctx, 0, 0, 124, 42, 21);
     ctx.fill();
-    this.centerText(`${mm}:${String(ss).padStart(2, '0')}`, cx, 42, 26, '#ffffff');
+    this.centerText(`${mm}:${String(ss).padStart(2, '0')}`, 62, 30, 26, '#ffffff');
+  }
 
-    // 淨化率
+  /** 淨化率區塊（大小 436×50）：進度條寬 420，四周留 8 的底板，星星與「過關」字樣在條下方。 */
+  private drawCoverage(view: View) {
+    const ctx = this.r.ctx;
     const cov = view.ground.coverage();
-    const bw = Math.max(140, Math.min(420, W - 520));
-    const bx = cx - bw / 2;
-    const by = 64;
+    const bw = 420;
+    const bx = 8;
+    const by = 6;
+    const cx = bx + bw / 2;
     ctx.fillStyle = 'rgba(30,22,14,0.72)';
     roundRect(ctx, bx - 8, by - 6, bw + 16, 30, 15);
     ctx.fill();
@@ -129,13 +173,14 @@ export class Hud {
     this.centerText(`淨化率 ${(cov * 100).toFixed(1)}%`, cx, by + 14, 13, '#ffffff');
   }
 
-  private drawSelf(view: View, H: number) {
+  /** 自己的狀態區塊（大小 300×114）：上方 30 是武器與大絕名稱的標籤，底下 84 高是狀態板。 */
+  private drawSelf(view: View) {
     const self = view.players.find((p) => p.id === view.selfId);
     if (!self) return;
     const ctx = this.r.ctx;
     const weapon = WEAPONS[self.weapon];
-    const x = 20;
-    const y = H - 104;
+    const x = 0;
+    const y = 30;
     ctx.fillStyle = 'rgba(30,22,14,0.75)';
     roundRect(ctx, x, y, 300, 84, 16);
     ctx.fill();
@@ -195,37 +240,39 @@ export class Hud {
     else if (self.buff) this.centerText(`${weapon.ultName} ${self.buff.left.toFixed(1)} 秒`, ux, y - 12, 13, '#7fe3ff');
   }
 
+  /** 隊友列表區塊（大小 190×138，最多 4 位，每列高 30、間距 6）。 */
   private drawTeam(view: View) {
     const ctx = this.r.ctx;
-    let y = 16;
+    let y = 0;
     for (const p of view.players) {
       ctx.fillStyle = 'rgba(30,22,14,0.65)';
-      roundRect(ctx, 14, y, 190, 30, 15);
+      roundRect(ctx, 0, y, 190, 30, 15);
       ctx.fill();
       ctx.fillStyle = PLAYER_COLORS[p.color % 4];
       ctx.beginPath();
-      ctx.arc(30, y + 15, 8, 0, Math.PI * 2);
+      ctx.arc(16, y + 15, 8, 0, Math.PI * 2);
       ctx.fill();
       ctx.font = `bold 13px ${FONT}`;
       ctx.textAlign = 'left';
       ctx.fillStyle = '#ffffff';
-      ctx.fillText(p.name + (p.id === view.selfId ? '（你）' : ''), 44, y + 19);
+      ctx.fillText(p.name + (p.id === view.selfId ? '（你）' : ''), 30, y + 19);
       const status = p.downed ? '倒地' : p.submerged ? '潛入' : '';
       if (status) {
         ctx.fillStyle = p.downed ? '#ff9a9a' : '#9fe28a';
         ctx.textAlign = 'right';
-        ctx.fillText(status, 196, y + 19);
+        ctx.fillText(status, 182, y + 19);
       } else {
         ctx.fillStyle = 'rgba(0,0,0,0.5)';
-        ctx.fillRect(150, y + 12, 44, 6);
+        ctx.fillRect(136, y + 12, 44, 6);
         ctx.fillStyle = '#ff6b6b';
-        ctx.fillRect(150, y + 12, 44 * (p.hp / CONFIG.maxHp), 6);
+        ctx.fillRect(136, y + 12, 44 * (p.hp / CONFIG.maxHp), 6);
       }
       y += 36;
     }
   }
 
-  private drawMinimap(view: View, W: number) {
+  /** 小地圖區塊（寬 202、高依地圖長寬比）：地圖本體寬 190，四周各留 6 的底板。 */
+  private drawMinimap(view: View) {
     const g = view.ground;
     if (!this.mini || this.mini.width !== g.cols) {
       this.mini = document.createElement('canvas');
@@ -248,10 +295,10 @@ export class Hud {
       this.mini.getContext('2d')!.putImageData(this.miniData!, 0, 0);
     }
     const ctx = this.r.ctx;
-    const mw = 190;
+    const mw = MINIMAP_WIDTH;
     const mh = (mw * view.map.height) / view.map.width;
-    const mx = W - mw - 16;
-    const my = 16;
+    const mx = MINIMAP_PAD;
+    const my = MINIMAP_PAD;
     ctx.fillStyle = 'rgba(30,22,14,0.75)';
     roundRect(ctx, mx - 6, my - 6, mw + 12, mh + 12, 10);
     ctx.fill();
@@ -287,9 +334,10 @@ export class Hud {
     ctx.strokeRect(mx + (this.r.camX - vw / 2) * sx, my + (this.r.camY - vh / 2) * sx, vw * sx, vh * sx);
   }
 
-  private drawBanners(W: number, H: number, dt: number) {
+  /** 提示橫幅區塊（大小 800×240）：橫幅在區塊中線置中，第一行文字的基線在區塊上緣往下 44。 */
+  private drawBanners(dt: number) {
     const keep: Banner[] = [];
-    let y = H * 0.3;
+    let y = 44;
     for (const b of this.banners) {
       b.life -= dt;
       if (b.life <= 0) continue;
@@ -297,8 +345,8 @@ export class Hud {
       const a = Math.min(1, age * 5, b.life * 2);
       const pop = 1 + Math.max(0, 0.25 - age) * 1.2;
       this.r.ctx.globalAlpha = a;
-      this.centerText(b.text, W / 2, y, 40 * pop, b.color, true);
-      if (b.sub) this.centerText(b.sub, W / 2, y + 32, 18, '#ffffff', true);
+      this.centerText(b.text, 400, y, 40 * pop, b.color, true);
+      if (b.sub) this.centerText(b.sub, 400, y + 32, 18, '#ffffff', true);
       this.r.ctx.globalAlpha = 1;
       y += b.sub ? 80 : 56;
       keep.push(b);

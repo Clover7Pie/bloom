@@ -50,19 +50,46 @@ npm run typecheck  # 型別檢查
 npm run build      # 打包到 dist/
 ```
 
-**部署**：推送到 `main` 會由 GitHub Actions（`.github/workflows/deploy.yml`）跑測試、建置，再部署到 GitHub Pages。
+**部署**：推送到 `main` 會由 GitHub Actions（`.github/workflows/deploy.yml`）跑測試、建置，再部署到 GitHub Pages。版本號（見下方「版本號」）必須比上一次部署的新：如果 `v<版本號>` 標籤已經存在，部署會直接失敗並顯示「版本號沒有更新」。部署成功後會自動打上 `v<版本號>` 標籤。只改文件（`*.md`、`.scratch/`、`docs/`）的 push 不會觸發部署。
 
 **本機測試連線**：在同一台電腦開兩個瀏覽器分頁，一個按「建立房間」，另一個輸入房號（或貼上邀請連結）加入。WebRTC 只能在 `localhost` 或 `https` 下運作。
 
-## 調整數值
+## 調整頁
 
-所有可調的數值都集中在 [`src/config.ts`](src/config.ts)，包括移動速度、生命水容量、噴灑射程、巢穴血量與蔓延速度、怪物強度、大絕集氣量、過關門檻，以及依人數調整的難度表。每把武器的主武器與大絕參數都在同一個檔案的 `WEAPONS` 武器表裡。改完存檔，開發伺服器會自動重新載入。
+調整數值和 UI 位置不用改程式碼。執行 `npm run dev`，打開 <http://localhost:5173/editor.html>。調整頁**只存在於開發伺服器**，正式版的建置產物裡沒有它，玩家也看不到。
+
+**能做什麼**
+
+- **數值**：[`src/config.ts`](src/config.ts) 裡的每一個數字都有表單欄位（全域數值，以及 10 把武器各自的共通、主武器、大絕參數與 6 項能力評分），並附中文名稱、單位和說明。角度用「度」、射速用「每秒幾次」輸入；參照其他欄位的值（例如噴壺的集氣量就是全域的大絕集氣量）改的是被參照的那一個。名稱、說明這類文字不在調整頁裡改，直接改檔案。網路、格子大小這類技術欄位單獨放一組，改動可能讓遊戲壞掉。
+- **UI 版面**：標題、大廳、遊戲中 HUD、結算畫面都用假資料預覽。區塊可以拖動、拉邊角縮放，放開時自動黏到最近的錨點（四角、四邊中點、正中央）；可以切換 1366×768、1920×1080、2560×1440 預覽。位置和大小存在 [`src/ui/layout.json`](src/ui/layout.json)，正式版直接使用它。
+- **平衡檢查**：每把武器的淨化吞吐量（固定腳本跑 6 秒淨化的格數）必須在噴壺的 ±25% 內。這道關卡確保選哪把武器都能為過關出差不多的力，武器的差異放在戰鬥、攻城、輔助上。它不管打怪傷害，只擋得住淨化量明顯失衡。±25% 這個範圍本身是 `config.ts` 的 `throughputTolerance`，也能在調整頁改。
+- **示範預覽**：調整頁右側（UI 版面分頁除外）固定放著吞吐量表格與示範預覽。切到某把武器的分頁（或點一下它的欄位），就播放那把武器的主武器與大絕示範，數值一改就用新值重新開始；吞吐量表格也會跟著重算，超出範圍的列標紅。
+
+**儲存與發布**
+
+- 改了先即時預覽，**按「儲存」才會寫進檔案**（只改那個數字，註解和其他文字都保留）；「放棄修改」回到上次儲存的狀態。儲存後，開著的遊戲分頁會自動重新載入。
+- **發布**會先列出這次改了哪些數值和 UI 區塊讓你確認，然後依序：前置檢查 → 跑測試 → 版本號 +0.0.1 → 在 [`CHANGELOG.md`](CHANGELOG.md) 最上面加一筆 → commit → push。push 到 `main` 後，GitHub Actions 就會部署。
+- 發布的前置檢查：目前在 `main` 分支；未提交的修改只限 `config.ts` 與 `layout.json`（`CHANGELOG.md`、`package.json`、`package-lock.json` 不能有未提交的修改）；至少有一項修改；每把武器的吞吐量都在範圍內。任何一步失敗都會停下來並還原版本號與更新紀錄；push 失敗會撤銷這次的 commit，修改仍留在工作區。
+- 調整頁的後端只接受本機頁面自己送出的請求（檢查 Host 與 Origin），不要用 `vite --host` 對外開放開發伺服器。
+
+## 版本號
+
+版本號以 [`package.json`](package.json) 的 `version` 為唯一來源，建置時注入遊戲。每個版本都有一筆更新紀錄，寫在 [`CHANGELOG.md`](CHANGELOG.md)。
+
+| 改動 | 怎麼加 |
+| --- | --- |
+| 小調整（數值、UI 位置、修 bug） | +0.0.1：調整頁的「發布」會自動加 |
+| 新增關卡、武器、對戰要素等功能 | +0.1.0：功能分支合併回 `main` 時加，並寫一筆更新紀錄 |
+| 1.0.0 | 不會自動升，由設計者自己宣告 |
+
+標題畫面角落會顯示版本號。**版本號不同的玩家不能進同一個房間**，會看到「房主的版本是 vA，你的是 vB，請重新整理頁面」。
 
 ## 程式結構
 
 ```
 src/
-  config.ts          所有可調數值（含 WEAPONS 武器表）
+  config.ts          所有可調數值（含 WEAPONS 武器表與 6 項能力評分）
+  version.ts         遊戲的版本號（建置時由 package.json 注入）
   sim/               遊戲規則（純邏輯，不碰畫面與網路，可在 Node 裡測試）
     sim.ts           createGame()、step()：推進一格模擬、怪物與巢穴
     weapons.ts       每把武器的主武器、大絕、彈體、場地效果、召喚物
@@ -70,6 +97,8 @@ src/
     ground.ts        地面格子（枯土／淨化地／障礙物）
     movement.ts      玩家移動、潛入、移速倍率、衝刺（房主模擬與客戶端預測共用）
     map.ts           地圖定義
+    balance.ts       平衡量測：每把武器的淨化吞吐量（測試和調整頁共用）
+    demo.ts          大廳武器面板的示範場景與腳本（DEMO_SCRIPTS 示範表，一把武器一筆）
   net/               連線
     host.ts          房主會話：大廳、權威模擬、送快照
     client.ts        客戶端會話：送輸入、自己的角色預測、其他角色內插
@@ -77,9 +106,26 @@ src/
     transport.ts     傳輸層介面＋測試用的記憶體網路
     peerTransport.ts PeerJS 實作
   client/            瀏覽器端：繪圖、HUD、輸入、音效
+    demoPanel.ts     大廳面板裡的兩段示範動畫（用 Renderer 畫 sim/demo.ts 的場景）
   ui/                DOM 畫面（標題、大廳、結算）
+    layout.ts        版面配置：錨點換算、黏附、版面檔讀取（純函式，HUD 與 DOM 畫面共用）
+    layout.json      版面檔：每個畫面的每個區塊的錨點、偏移、縮放（調整頁寫入）
+    stage.ts         DOM 畫面的舞台：把區塊放到版面檔指定的位置
+  editor/            調整頁（只在開發伺服器上）
+    backend.ts       後端核心：儲存數值、列出欄位、版面與發布的路由；檔案讀寫與指令執行由外面注入
+    configSource.ts  config.ts 的掃描器：找到某個欄位的值，只替換那段文字
+    fieldDocs.ts     欄位說明表（中文名稱、單位、說明、分組）；weaponFieldDocs.ts 是武器的部分
+    formats.ts       欄位格式的換算：一般、角度（度）、頻率（每秒次數）、參照
+    layoutBackend.ts 版面檔的驗證與儲存；layoutTab.ts 是版面編輯分頁，preview.ts 是預覽頁
+    publish.ts       發布：前置檢查、跑測試、版本號、更新紀錄、commit、push 與還原
+    liveAside.ts     右側固定面板：balancePanel.ts 是吞吐量表格（throughputRunner.ts 分批、可取消地計算），demoPreview.ts 是示範預覽
+    main.ts          調整頁的前端
   main.ts            串起所有東西
+tools/
+  editorPlugin.ts    只在開發伺服器啟用的 Vite 外掛，把 editor/backend.ts 掛成 /__editor/api
 ```
+
+數值欄位的說明表（`fieldDocs.ts`）有完整性測試：`config.ts` 新增任何數值欄位卻沒有補說明，測試就會失敗。
 
 ### 連線架構
 

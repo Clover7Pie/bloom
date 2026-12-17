@@ -1,15 +1,14 @@
 // 房主會話：管理大廳、跑權威模擬、送快照給所有客戶端。
+import { APP_VERSION } from '../version';
 import { CONFIG, DEFAULT_WEAPON, isWeaponId, type WeaponId } from '../config';
 import { createGame, step } from '../sim/sim';
-import { summonMaxHp } from '../sim/weapons';
-import { IDLE_INPUT, type GameEvent, type GameState, type MatchResult, type PlayerInput, type PlayerSlot, type Projectile } from '../sim/types';
-import { encodeCellDiff, round1, sanitizeInput, type HostMsg, type Snapshot } from './protocol';
+import { IDLE_INPUT, type GameEvent, type GameState, type MatchResult, type PlayerInput, type PlayerSlot } from '../sim/types';
+import { encodeCellDiff, round1, sanitizeInput, type HostMsg, type RejectReason, type Snapshot } from './protocol';
 import type { HostEndpoint, Link } from './transport';
-import type { GameSession, SessionPhase, View } from './view';
+import { buildView, progressOf, type GameSession, type SessionPhase, type View } from './view';
 
 const HOST_ID = 'h';
 
-const progressOf = (b: Projectile) => (b.maxLife > 0 ? Math.max(0, Math.min(1, 1 - b.life / b.maxLife)) : 1);
 const INPUT_QUEUE_MAX = 8;
 
 interface Remote {
@@ -40,7 +39,7 @@ export class HostSession implements GameSession {
   constructor(
     private endpoint: HostEndpoint,
     hostName: string,
-    private opts: { seed?: number } = {},
+    private opts: { seed?: number; /** 房主自己的版本號（預設用建置時注入的版本）；測試用來模擬版本不同。 */ version?: string } = {},
   ) {
     this.lobby = [{ id: HOST_ID, name: hostName, color: 0, weapon: DEFAULT_WEAPON }];
     endpoint.onLink((link) => this.accept(link));
@@ -56,9 +55,11 @@ export class HostSession implements GameSession {
   /** 客戶端的訊息不可信：先檢查格式再使用。 */
   private receive(r: Remote, raw: unknown) {
     if (!raw || typeof raw !== 'object') return;
-    const msg = raw as { t?: unknown; name?: unknown; i?: unknown; w?: unknown };
+    const msg = raw as { t?: unknown; name?: unknown; i?: unknown; w?: unknown; v?: unknown };
     if (msg.t === 'hello') {
       if (r.id) return;
+      // 版本不同時雙方的移動預測數值不一致，所以先比對版本再看房間狀態
+      if (msg.v !== this.version) return this.reject(r, 'version');
       if (this.phase !== 'lobby') return this.reject(r, 'in-game');
       if (this.lobby.length >= CONFIG.maxPlayers) return this.reject(r, 'full');
       r.id = `c${this.nextClient++}`;
@@ -93,8 +94,12 @@ export class HostSession implements GameSession {
     this.broadcastLobby();
   }
 
-  private reject(r: Remote, reason: 'full' | 'in-game') {
-    this.sendTo(r, { t: 'reject', reason });
+  private get version(): string {
+    return this.opts.version ?? APP_VERSION;
+  }
+
+  private reject(r: Remote, reason: RejectReason) {
+    this.sendTo(r, reason === 'version' ? { t: 'reject', reason, hostVersion: this.version } : { t: 'reject', reason });
     this.remotes = this.remotes.filter((x) => x !== r);
     // 稍等再關，讓拒絕訊息有時間送達（客戶端收到後也會自己關閉）
     setTimeout(() => r.link.close(), 1000);
@@ -227,24 +232,7 @@ export class HostSession implements GameSession {
   }
 
   view(): View | null {
-    const game = this.game;
-    if (!game) return null;
-    return {
-      map: game.map,
-      ground: game.ground,
-      selfId: HOST_ID,
-      players: game.players.map((p) => ({ ...p, buff: p.buff ? { ...p.buff } : null, invulnerable: p.invulnLeft > 0 || p.dash !== null, dashing: p.dash !== null })),
-      enemies: game.enemies.map((e) => ({ id: e.id, kind: e.kind, x: e.x, y: e.y, hp: e.hp, slow: e.slow, rooted: e.rootLeft > 0, vulnerable: e.vulnLeft > 0 })),
-      nests: game.nests.map((n) => ({ id: n.id, x: n.x, y: n.y, hp: n.hp, maxHp: n.maxHp, alive: n.alive, noSpawn: n.alive && n.noSpawnLeft > 0, stalled: n.alive && n.stallLeft > 0 })),
-      spores: game.spores.map((s) => ({ id: s.id, x: s.x, y: s.y })),
-      balloons: game.projectiles
-        .filter((b) => b.kind === 'balloon')
-        .map((b) => ({ id: b.id, x: b.x, y: b.y, progress: progressOf(b), falling: b.falling })),
-      zones: game.zones.map((z) => ({ id: z.id, kind: z.kind, x: z.x, y: z.y, r: z.r, left: z.left })),
-      bubbles: game.projectiles.filter((b) => b.kind === 'bubble').map((b) => ({ id: b.id, x: b.x, y: b.y })),
-      summons: game.summons.map((s) => ({ id: s.id, kind: s.kind, x: s.x, y: s.y, hp: s.hp, maxHp: summonMaxHp(s.kind), left: s.left, aim: s.aim, firing: s.firing, owner: s.owner })),
-      timeLeft: game.timeLeft,
-    };
+    return this.game ? buildView(this.game, HOST_ID) : null;
   }
 
   takeChangedCells(): number[] {

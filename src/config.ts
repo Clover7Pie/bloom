@@ -14,6 +14,7 @@ export const CONFIG = {
   clearThreshold: 0.7, // 過關門檻（淨化率）
   starThresholds: [0.7, 0.8, 0.9], // 1、2、3 星
   finalRushSeconds: 30, // 最後衝刺（配樂加速）
+  throughputTolerance: 0.25, // 平衡關卡：每把武器的淨化吞吐量必須在噴壺的 ±這個比例內，超出就測試失敗、不能部署
 
   // ── 地面 ──
   cellSize: 16,
@@ -103,6 +104,24 @@ export const WEAPON_IDS = ['can', 'hose', 'seeder', 'mister', 'jet', 'spritzer',
 export type WeaponId = (typeof WEAPON_IDS)[number];
 export type WeaponRole = '全能' | '淨化' | '戰鬥' | '攻城' | '輔助';
 
+// ── 能力評分（大廳武器資訊面板的 6 條能力條）──
+// 由設計者手動設定，不由數值自動換算。每項 1～5 格。
+
+export const ABILITY_IDS = ['purify', 'damage', 'range', 'siege', 'mobility', 'support'] as const;
+export type AbilityId = (typeof ABILITY_IDS)[number];
+export type Rating = 1 | 2 | 3 | 4 | 5;
+export type AbilityRatings = Record<AbilityId, Rating>; // 6 項都要填
+
+/** 6 項能力的玩家向說明：能力條的名稱與滑鼠提示文字都從這裡來。 */
+export const ABILITIES: Readonly<Record<AbilityId, { name: string; desc: string }>> = {
+  purify: { name: '淨化', desc: '淨化：把枯土噴回草地的速度' },
+  damage: { name: '傷害', desc: '傷害：消滅枯萎蟲與孢子噴吐者的火力' },
+  range: { name: '射程', desc: '射程：能從多遠的地方攻擊' },
+  siege: { name: '攻城', desc: '攻城：拆掉枯萎之巢的效率' },
+  mobility: { name: '機動', desc: '機動：跑得多快、多靈活' },
+  support: { name: '輔助', desc: '輔助：幫隊友回血、補水、控制怪物的能力' },
+};
+
 export interface WeaponInfo {
   name: string;
   role: WeaponRole;
@@ -114,6 +133,7 @@ export interface WeaponInfo {
   speedMul: number; // 未潛入時的移速倍率
   castRange: number; // 指向型大絕的最遠施放距離；0 = 不是指向型
   ultArea: number; // 指向型大絕的作用半徑（畫範圍預覽用）；0 = 不是指向型
+  ratings: AbilityRatings; // 能力評分，6 項各 1～5
   fire?: Readonly<Record<string, number>>; // 主武器參數
   ult?: Readonly<Record<string, number>>; // 大絕參數
 }
@@ -132,6 +152,7 @@ export const WEAPONS = {
     speedMul: 1,
     castRange: 0,
     ultArea: 0,
+    ratings: { purify: 3, damage: 3, range: 3, siege: 3, mobility: 3, support: 2 },
   },
   hose: {
     name: '澆花水管',
@@ -144,6 +165,7 @@ export const WEAPONS = {
     speedMul: 1,
     castRange: 0,
     ultArea: 0,
+    ratings: { purify: 5, damage: 3, range: 4, siege: 2, mobility: 2, support: 1 },
     fire: {
       range: 220, // 起始 260，依吞吐量測試調短
       turnRate: 4, // 水柱追向瞄準的最大轉速（弧度/秒）
@@ -171,6 +193,7 @@ export const WEAPONS = {
     speedMul: 1.15,
     castRange: 0,
     ultArea: 0,
+    ratings: { purify: 4, damage: 2, range: 1, siege: 1, mobility: 5, support: 2 },
     fire: {
       radius: 75, // 腳邊撒種的淨化與傷害半徑（起始 55，依吞吐量測試調大）
       dps: 14, // 腳邊的持續傷害（微弱）
@@ -196,6 +219,7 @@ export const WEAPONS = {
     speedMul: 1,
     castRange: 420,
     ultArea: 200,
+    ratings: { purify: 4, damage: 1, range: 2, siege: 1, mobility: 3, support: 3 },
     fire: {
       range: 130,
       halfAngle: (35 * Math.PI) / 180, // 約 70° 的寬扇形
@@ -222,6 +246,7 @@ export const WEAPONS = {
     speedMul: 1,
     castRange: 0,
     ultArea: 0,
+    ratings: { purify: 2, damage: 5, range: 5, siege: 2, mobility: 3, support: 1 },
     fire: {
       interval: 0.25, // 每秒 4 發
       range: 320,
@@ -249,6 +274,7 @@ export const WEAPONS = {
     speedMul: 1.1,
     castRange: 380,
     ultArea: 80, // 向日葵淨化周圍的半徑
+    ratings: { purify: 3, damage: 4, range: 2, siege: 2, mobility: 4, support: 2 },
     fire: {
       interval: 1 / 20, // 每秒 20 發
       range: 170,
@@ -283,6 +309,7 @@ export const WEAPONS = {
     speedMul: 1,
     castRange: 450,
     ultArea: 180,
+    ratings: { purify: 3, damage: 4, range: 4, siege: 4, mobility: 3, support: 1 },
     fire: {
       interval: 1 / 1.5, // 每秒 1.5 發（起始 1.2，依吞吐量測試調高）
       range: 300, // 最遠落點
@@ -312,6 +339,7 @@ export const WEAPONS = {
     speedMul: 0.9,
     castRange: 0,
     ultArea: 0,
+    ratings: { purify: 3, damage: 3, range: 1, siege: 5, mobility: 2, support: 1 },
     fire: {
       range: 90,
       width: 30, // 水柱沿線的淨化與命中半徑（起始 14，依吞吐量測試調大）
@@ -341,6 +369,7 @@ export const WEAPONS = {
     speedMul: 1,
     castRange: 0,
     ultArea: 0,
+    ratings: { purify: 2, damage: 1, range: 3, siege: 1, mobility: 3, support: 5 },
     fire: {
       interval: 1 / 3, // 每秒 3 發
       speed: 260, // 慢速
@@ -369,6 +398,7 @@ export const WEAPONS = {
     speedMul: 1,
     castRange: 420,
     ultArea: 220,
+    ratings: { purify: 1, damage: 1, range: 2, siege: 1, mobility: 3, support: 4 },
     fire: {
       range: 150,
       halfAngle: (28 * Math.PI) / 180, // 錐形左右各約 28°
