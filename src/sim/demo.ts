@@ -24,7 +24,7 @@ export const ULT_SETTLE_SECONDS = 1;
 /** 每個示範場景都用固定亂數種子，讓每一輪長得一樣。 */
 const DEMO_SEED = 7;
 
-interface Point {
+export interface Point {
   x: number;
   y: number;
 }
@@ -49,6 +49,14 @@ export interface UltScript {
   aim: number;
   /** 指向型大絕的落點距離（世界像素）；非指向型省略。 */
   aimDist?: number;
+  /** 第 t 秒的移動方向（-1..1，t 從這一輪開場算起）；省略 = 站著不動。 */
+  move?: (t: number) => { mx: number; my: number };
+  /** true = 施放之後持續按住主武器的開火鍵（激流穿透這類強化主武器的大絕需要）。 */
+  fire?: boolean;
+  /** 大絕示範裡怪物的血量；省略 = 一般血量。有些大絕一下就能打死怪物，看不出推開的效果，就調高。 */
+  enemyHp?: number;
+  /** 大絕示範自己的怪物位置；省略 = 跟主武器示範一樣（DemoScript.bugs）。 */
+  bugs?: Point[];
   /** 大絕示範專用的隊友（例如倒地的隊友）；省略 = 沿用 DemoScript.mate。 */
   mate?: MateSpec;
 }
@@ -103,6 +111,115 @@ export const DEMO_SCRIPTS: Partial<Record<WeaponId, DemoScript>> = {
     },
     ult: { castAt: 0.5, effectSeconds: 1, aim: 0 },
   },
+  hose: {
+    size: { width: 640, height: 360 },
+    player: { x: 60, y: 180 },
+    bugs: [
+      { x: 190, y: 172 },
+      { x: 270, y: 190 },
+      { x: 350, y: 175 },
+      { x: 430, y: 188 },
+    ],
+    nest: { x: 570, y: 300 },
+    fire: {
+      seconds: 6,
+      // 每 1.5 秒突然把瞄準從一側甩到另一側：水柱轉速有限，會慢半拍追過去
+      aim: (t) => (Math.floor(t / 1.5) % 2 === 0 ? -0.6 : 0.6),
+      refill: { every: 1.2, at: { x: 600, y: 180 } },
+    },
+    ult: { castAt: 0.8, effectSeconds: 1.2, aim: 0, enemyHp: 220 },
+  },
+  seeder: {
+    size: { width: 640, height: 360 },
+    player: { x: 320, y: 180 },
+    bugs: [
+      { x: 470, y: 90 },
+      { x: 480, y: 270 },
+      { x: 170, y: 280 },
+      { x: 160, y: 80 },
+    ],
+    nest: { x: 560, y: 290 },
+    fire: {
+      seconds: 8,
+      aim: () => 0,
+      // 慢慢繞一個橢圓：邊走邊撒，路線留在場景裡，怪物追上來會被撒種打傷
+      move: (t) => ({ mx: 0.6 * Math.cos(t), my: 0.48 * Math.sin(t) }),
+      refill: { every: 1.2, at: { x: 600, y: 60 } },
+    },
+    ult: {
+      castAt: 0.4,
+      effectSeconds: 4, // 疾走其實有 8 秒，示範只看前 4 秒就夠看出花海與撞飛
+      aim: 0,
+      // 施放之後跑一個橫的 8 字：一次次穿過場景中央（怪物會聚過來的地方），路線留在場景裡
+      move: (t) => (t < 0.4 ? { mx: 0, my: 0 } : { mx: Math.cos((t - 0.4) * 1.8), my: Math.cos((t - 0.4) * 3.6) }),
+    },
+  },
+  mister: {
+    size: { width: 640, height: 360 },
+    player: { x: 90, y: 180 },
+    bugs: [
+      { x: 440, y: 100 },
+      { x: 460, y: 180 },
+      { x: 450, y: 260 },
+      { x: 400, y: 140 },
+    ],
+    nest: { x: 560, y: 290 },
+    fire: {
+      seconds: 7,
+      aim: (t) => Math.sin(t * 1.5) * 0.5,
+      refill: { every: 1.2, at: { x: 600, y: 180 } },
+    },
+    // 開場先讓玩家看到施放距離圈與落點範圍（面板畫的預覽），再把霧放在前方 300 的位置
+    ult: { castAt: 1, effectSeconds: 4, aim: 0, aimDist: 300 },
+  },
+  jet: {
+    size: { width: 640, height: 360 },
+    player: { x: 60, y: 180 },
+    // 怪物排成一直線朝玩家走過來，水彈才看得出穿透
+    bugs: [
+      { x: 190, y: 180 },
+      { x: 260, y: 176 },
+      { x: 330, y: 184 },
+      { x: 390, y: 180 },
+    ],
+    nest: { x: 560, y: 300 },
+    fire: {
+      seconds: 6,
+      aim: (t) => Math.sin(t * 1.3) * 0.15, // 微微左右掃，路線上的淨化比較寬
+      refill: { every: 0.9, at: { x: 360, y: 180 } },
+    },
+    ult: { castAt: 0.5, effectSeconds: 3.5, aim: 0, fire: true, enemyHp: 450 },
+  },
+  spritzer: {
+    size: { width: 640, height: 360 },
+    player: { x: 80, y: 180 },
+    bugs: [
+      { x: 330, y: 70 },
+      { x: 360, y: 180 },
+      { x: 330, y: 290 },
+      { x: 470, y: 110 },
+      { x: 480, y: 250 },
+    ],
+    nest: { x: 590, y: 180 },
+    fire: {
+      seconds: 6,
+      aim: (t) => Math.sin(t * 1.4) * 0.3, // 左右掃動，加上本身很大的散布，噴出一整片
+      refill: { every: 1, at: { x: 440, y: 120 } },
+    },
+    // 開場先讓玩家看到施放距離圈與落點範圍，再把向日葵種在前方 300 的位置
+    ult: {
+      castAt: 1.2,
+      effectSeconds: 5,
+      aim: 0,
+      aimDist: 300,
+      // 怪物從遠處過來：離玩家比較遠，一開始不會衝向玩家，向日葵種下後才被吸引過去
+      bugs: [
+        { x: 500, y: 100 },
+        { x: 570, y: 190 },
+        { x: 600, y: 270 },
+      ],
+    },
+  },
   balloon: {
     size: { width: 560, height: 315 },
     player: { x: 90, y: 160 },
@@ -112,7 +229,8 @@ export const DEMO_SCRIPTS: Partial<Record<WeaponId, DemoScript>> = {
     ],
     nest: { x: 360, y: 160 }, // 離玩家 270：在水球射程（300）內
     fire: { seconds: 5, aim: () => 0, aimDist: 270 }, // 滑鼠指在巢穴上，水球拋物線落在巢穴中心
-    ult: { castAt: 0.4, effectSeconds: 3.5, aim: 0, aimDist: 210 }, // 水球雨降在玩家與巢穴之間：怪物衝過來會被雨打中，巢穴也在範圍內
+    // 開場先讓玩家看到施放距離圈與落點範圍，1.2 秒時把水球雨降在玩家與巢穴之間：怪物衝過來會被雨打中，巢穴也在範圍內
+    ult: { castAt: 1.2, effectSeconds: 3.5, aim: 0, aimDist: 210 },
   },
   drill: {
     size: { width: 560, height: 315 },
@@ -149,7 +267,7 @@ export const DEMO_SCRIPTS: Partial<Record<WeaponId, DemoScript>> = {
     nest: { x: 490, y: 60 },
     fire: { seconds: 6, aim: (t) => Math.sin((t * Math.PI * 2) / 3) * 0.2 }, // 風向左右輕輕掃動
     // 牢籠落在玩家前方 150（x = 250），罩住衝過來的蟲和遠處的噴吐者；被定身後原地不動
-    ult: { castAt: 0.4, effectSeconds: 3, aim: 0, aimDist: 150 },
+    ult: { castAt: 1.2, effectSeconds: 3, aim: 0, aimDist: 150 }, // 開場先讓玩家看到落點預覽
   },
 };
 
@@ -169,6 +287,11 @@ export interface Demo {
   readonly cycle: number;
   /** 這一輪播完了嗎？播完後停在最後一格，下一次 step() 才會重置並重新開始。 */
   readonly finished: boolean;
+  /**
+   * 玩家的「滑鼠」現在指在世界的哪裡：下一格輸入的瞄準方向與距離換成世界座標。
+   * 給繪圖器畫指向型攻擊的預覽（大絕的施放距離圈與落點範圍、水球的落點準星），所有指向型武器共用。
+   */
+  readonly aimWorld: Point;
   /** 推進一格：自動產生這一格的輸入。 */
   step(): void;
   /** 立刻回到初始場景。 */
@@ -214,6 +337,12 @@ class DemoImpl implements Demo {
     return this.kind === 'fire' ? fire.seconds : ult.castAt + ult.effectSeconds + ULT_SETTLE_SECONDS;
   }
 
+  get aimWorld(): Point {
+    const p = this.game.players[0];
+    const { aim, aimDist } = this.inputAt(this.ticks / CONFIG.tickRate);
+    return { x: p.x + Math.cos(aim) * aimDist, y: p.y + Math.sin(aim) * aimDist };
+  }
+
   get finished(): boolean {
     return this.ticks >= Math.round(this.totalSeconds * CONFIG.tickRate);
   }
@@ -229,7 +358,10 @@ class DemoImpl implements Demo {
     const mateSpec = (this.kind === 'ult' ? script.ult.mate : undefined) ?? script.mate;
     if (mateSpec) slots.push({ id: DEMO_MATE_ID, name: '隊友', color: 1, weapon: 'can' });
     const game = createGame({ players: slots, seed: DEMO_SEED, map: this.map });
-    for (const b of script.bugs) addEnemy(game, 'bug', b.x, b.y);
+    for (const b of (this.kind === 'ult' && script.ult.bugs) || script.bugs) {
+      const bug = addEnemy(game, 'bug', b.x, b.y);
+      if (this.kind === 'ult' && script.ult.enemyHp !== undefined) bug.hp = script.ult.enemyHp;
+    }
     for (const sp of script.spitters ?? []) addEnemy(game, 'spitter', sp.x, sp.y);
     if (mateSpec) this.placeMate(game.players[1], mateSpec);
     for (const n of game.nests) n.spawnTimer = 1e9; // 場上的怪物由腳本擺放，巢穴不另外生怪
@@ -283,7 +415,8 @@ class DemoImpl implements Demo {
     }
     const u = this.script.ult;
     const cast = this.ticks === Math.round(u.castAt * CONFIG.tickRate);
-    return { ...IDLE_INPUT, seq, aim: u.aim, aimDist: u.aimDist ?? 0, ult: cast };
+    const move = u.move?.(t) ?? { mx: 0, my: 0 };
+    return { ...IDLE_INPUT, seq, ...move, aim: u.aim, aimDist: u.aimDist ?? 0, fire: u.fire === true && t >= u.castAt, ult: cast };
   }
 
   /** 怪物被打死後補一隻，讓主武器示範一直有東西可以打。 */

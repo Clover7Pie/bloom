@@ -104,6 +104,7 @@ export function mountDemoPanel(panel: HTMLElement): DemoPanel {
       }
       lane.renderer.markCells(demo.takeChangedCells());
       lane.renderer.handleEvents(demo.drainEvents(), DEMO_PLAYER_ID);
+      lane.renderer.aimWorld = demo.aimWorld; // 指向型大絕的施放距離圈與落點範圍（集滿未施放時才會畫）
       lane.renderer.render(buildView(demo.game, DEMO_PLAYER_ID), dt);
     }
   };
