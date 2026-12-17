@@ -219,14 +219,15 @@ async function start(root: HTMLElement) {
     // 以送出當下的修改為準：等回應期間又改的欄位，維持「未儲存」
     const sent = new Map(edits);
     try {
-      const layoutResult = await layoutEditor.save(); // 先存版面：存數值會讓調整頁自己重新載入
-      if (!layoutResult.ok) throw new Error(`版面檔：${layoutResult.error}`);
+      // 版面和數值同時送出：任何一個檔案寫入都會讓開發伺服器通知調整頁重新載入，不能等一個存完才送另一個
+      const layoutSaving = layoutEditor.save();
       const res = await fetch(`${API_BASE}/save`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ changes: Object.fromEntries(sent) }),
       });
       const result = (await res.json()) as SaveResult;
+      const layoutResult = await layoutSaving;
       saving = false;
       if (result.ok) {
         for (const [path, value] of sent) {
@@ -236,12 +237,16 @@ async function start(root: HTMLElement) {
         const count = result.changed.length;
         renderBody();
         refreshChrome();
-        const layoutNote = layoutResult.count > 0 ? `、${layoutResult.count} 個版面區塊` : '';
-        status = { text: `已儲存 ${count} 個欄位${layoutNote}；開著的遊戲分頁會自動重新載入`, kind: '' };
+        if (layoutResult.ok) {
+          const layoutNote = layoutResult.count > 0 ? `、${layoutResult.count} 個版面區塊` : '';
+          status = { text: `已儲存 ${count} 個欄位${layoutNote}；開著的遊戲分頁會自動重新載入`, kind: '' };
+        } else {
+          status = { text: `數值已儲存，但版面檔儲存失敗：${layoutResult.error}`, kind: 'error' };
+        }
         statusEl.textContent = status.text;
-        statusEl.className = 'ed-status';
+        statusEl.className = `ed-status ${status.kind}`;
       } else {
-        status = { text: `儲存失敗：${result.error}`, kind: 'error' };
+        status = { text: `儲存失敗：${result.error}${layoutResult.ok ? '' : `（版面檔也失敗：${layoutResult.error}）`}`, kind: 'error' };
         refreshChrome();
         statusEl.textContent = status.text;
         statusEl.className = 'ed-status error';
