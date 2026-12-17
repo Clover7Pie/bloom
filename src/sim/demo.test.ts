@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { CONFIG, WEAPONS } from '../config';
-import { createDemo, DEMO_MATE_ID, hasDemo, ULT_SETTLE_SECONDS, type Demo } from './demo';
+import { createDemo, DEMO_MATE_ID, DEMO_SCRIPTS, hasDemo, ULT_SETTLE_SECONDS, type Demo } from './demo';
 import type { GameEvent } from './types';
 
 /** 推進到這一輪結束（停在最後一格，還沒重置），順便收集這一輪發出的事件。 */
@@ -198,7 +198,7 @@ describe('露珠瓶的示範', () => {
 });
 
 describe('示範裡的隊友', () => {
-  it('示範玩家每格自動補血補水，但不會套用到隊友身上：施放甘霖之前，倒地的隊友一直倒著', () => {
+  it('施放甘霖之前，倒地的隊友一直倒著，血量與水量都是初始值', () => {
     const demo = createDemo('dew', 'ult')!;
     const castTick = 0.5 * CONFIG.tickRate;
     for (let i = 0; i < castTick - 1; i++) demo.step(); // 大絕施放的前一格
@@ -206,6 +206,32 @@ describe('示範裡的隊友', () => {
     expect(mate.downed).toBe(true);
     expect(mate.hp).toBe(0);
     expect(mate.water).toBeLessThan(WEAPONS.can.waterMax);
+  });
+
+  it('旁邊有怪物在咬的隊友：沒被補給就不會掉血、不會倒地，也不會有受傷或倒地的事件', () => {
+    // 臨時換掉噴壺的示範：隊友殘血、遠離玩家，旁邊有一隻蟲只會去咬他（蟲咬一口 18，隊友只剩 10 血）
+    const original = DEMO_SCRIPTS.can!;
+    DEMO_SCRIPTS.can = { ...original, bugs: [{ x: 470, y: 60 }], mate: { at: { x: 440, y: 60 }, hp: 10, water: 10 } };
+    try {
+      const demo = createDemo('can', 'fire')!;
+      const mate = mateOf(demo);
+      const events: GameEvent[] = [];
+      let closest = Infinity;
+      let everDowned = false;
+      while (!demo.finished) {
+        demo.step();
+        events.push(...demo.drainEvents());
+        everDowned ||= mate.downed;
+        for (const e of demo.game.enemies) closest = Math.min(closest, Math.hypot(e.x - mate.x, e.y - mate.y));
+      }
+      expect(closest).toBeLessThan(CONFIG.bugRadius + CONFIG.playerRadius + 4); // 蟲確實貼到他身上、咬得到
+      expect(mate.hp).toBe(10);
+      expect(everDowned).toBe(false); // 整輪都沒倒過（不能只看最後：倒地的人 4 秒後會自己復活）
+      expect(mate.water).toBe(10);
+      expect(events.some((e) => (e.type === 'playerHurt' || e.type === 'playerDown') && e.id === DEMO_MATE_ID)).toBe(false);
+    } finally {
+      DEMO_SCRIPTS.can = original;
+    }
   });
 
   it('隊友沒被補給時血量與水量維持原樣，不會自己回血回水', () => {
