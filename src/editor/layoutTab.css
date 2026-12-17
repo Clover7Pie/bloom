@@ -1,0 +1,47 @@
+/* 調整頁「UI 版面」分頁的樣式。獨立一個檔案，不動 editor.css。 */
+.lay-controls { display: flex; flex-wrap: wrap; gap: 6px 24px; align-items: center; padding: 10px 0; }
+.lay-group { display: flex; gap: 4px; align-items: center; }
+.lay-group > span { color: var(--muted); font-size: 13px; margin-right: 4px; }
+.lay-group button[aria-pressed='true'] { background: var(--accent); border-color: var(--accent); color: #fff; }
+.lay-hint { color: var(--muted); font-size: 13px; margin: 0 0 10px; }
+.lay-main { display: flex; gap: 16px; align-items: flex-start; }
+.lay-stage { flex: 1; min-width: 0; }
+.lay-wrap { position: relative; background: #1d1a14; border: 1px solid var(--line); overflow: hidden; }
+.lay-wrap iframe { position: absolute; left: 0; top: 0; border: 0; transform-origin: 0 0; pointer-events: none; background: #3a2c1d; }
+.lay-overlay { position: absolute; left: 0; top: 0; transform-origin: 0 0; touch-action: none; user-select: none; }
+.lay-box {
+  position: absolute; cursor: move;
+  outline: calc(2px * var(--inv)) dashed rgba(255, 255, 255, 0.55);
+  background: rgba(255, 255, 255, 0.05);
+}
+.lay-box:hover { background: rgba(120, 200, 255, 0.18); }
+.lay-box.changed { outline: calc(3px * var(--inv)) solid var(--changed-line); background: rgba(224, 168, 0, 0.14); }
+.lay-box.selected { outline: calc(3px * var(--inv)) solid #3aa0ff; background: rgba(58, 160, 255, 0.16); z-index: 2; }
+.lay-box.selected.changed { outline-color: var(--changed-line); }
+.lay-box .lay-tag {
+  position: absolute; left: 0; top: 0; padding: calc(1px * var(--inv)) calc(5px * var(--inv));
+  font-size: calc(12px * var(--inv)); line-height: 1.3; color: #fff; background: rgba(20, 20, 20, 0.78); white-space: nowrap; pointer-events: none;
+}
+.lay-box.changed .lay-tag { background: var(--changed-line); color: #2b2f26; }
+.lay-handle {
+  position: absolute; width: calc(16px * var(--inv)); height: calc(16px * var(--inv));
+  background: #3aa0ff; border: calc(2px * var(--inv)) solid #fff; border-radius: 3px; z-index: 3;
+}
+.lay-handle[data-corner='tl'] { left: calc(-8px * var(--inv)); top: calc(-8px * var(--inv)); cursor: nwse-resize; }
+.lay-handle[data-corner='br'] { right: calc(-8px * var(--inv)); bottom: calc(-8px * var(--inv)); cursor: nwse-resize; }
+.lay-handle[data-corner='tr'] { right: calc(-8px * var(--inv)); top: calc(-8px * var(--inv)); cursor: nesw-resize; }
+.lay-handle[data-corner='bl'] { left: calc(-8px * var(--inv)); bottom: calc(-8px * var(--inv)); cursor: nesw-resize; }
+.lay-side { width: 290px; flex: none; }
+.lay-side h3 { margin: 0 0 6px; font-size: 15px; }
+.lay-list { display: flex; flex-direction: column; gap: 3px; margin-bottom: 14px; }
+.lay-item { display: flex; justify-content: space-between; align-items: center; text-align: left; padding: 5px 10px; }
+.lay-item[aria-pressed='true'] { border-color: #3aa0ff; box-shadow: inset 3px 0 0 #3aa0ff; }
+.lay-item.changed { background: var(--changed); box-shadow: inset 4px 0 0 var(--changed-line); }
+.lay-item .id { color: var(--muted); font: 11px ui-monospace, Consolas, monospace; margin-left: 8px; }
+.lay-item .tag { font-size: 11px; color: #fff; background: var(--changed-line); padding: 0 6px; border-radius: 8px; margin-left: 6px; }
+.lay-detail { border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; font-size: 14px; }
+.lay-detail dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 0 0 10px; }
+.lay-detail dt { color: var(--muted); }
+.lay-detail dd { margin: 0; font-variant-numeric: tabular-nums; }
+.lay-detail .lay-dirty { color: #8a5a00; font-weight: 600; font-size: 13px; margin: 0 0 8px; }
+.lay-empty { color: var(--muted); font-size: 14px; }

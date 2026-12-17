@@ -5,9 +5,21 @@ import { BLOCKED, PURIFIED } from '../sim/ground';
 import { PALETTE, PLAYER_COLORS } from './art';
 import { roundRect, type Renderer } from './renderer';
 import layoutJson from '../ui/layout.json';
-import { getBlockConfig, HUD_BLOCKS, MINIMAP_PAD, MINIMAP_WIDTH, resolveBlock, type LayoutFile } from '../ui/layout';
+import { currentLayout, getBlockConfig, HUD_BLOCKS, MINIMAP_PAD, MINIMAP_WIDTH, resolveBlock, type LayoutFile, type Rect, type Size } from '../ui/layout';
 
 const LAYOUT = layoutJson as LayoutFile;
+
+/** 小地圖區塊的高度：寬度固定，高度依地圖長寬比而定。 */
+export function minimapHeight(map: { width: number; height: number }): number {
+  return (MINIMAP_WIDTH * map.height) / map.width + MINIMAP_PAD * 2;
+}
+
+/** HUD 區塊在畫面上的實際矩形（版面取目前生效的版面）。height 不給就用區塊的名義高度。調整頁預覽也用它找出區塊位置。 */
+export function hudBlockRect(id: string, screen: Size, height?: number): Rect {
+  const def = HUD_BLOCKS.find((b) => b.id === id)!;
+  const base = { width: def.width, height: height ?? def.height };
+  return resolveBlock(getBlockConfig(currentLayout(LAYOUT), 'hud', id), base, screen);
+}
 
 const FONT = '"Noto Sans TC", "Microsoft JhengHei", "PingFang TC", sans-serif';
 
@@ -69,8 +81,7 @@ export class Hud {
     this.block('coverage', screen, undefined, () => this.drawCoverage(view));
     this.block('self', screen, undefined, () => this.drawSelf(view));
     this.block('team', screen, undefined, () => this.drawTeam(view));
-    const miniHeight = (MINIMAP_WIDTH * view.map.height) / view.map.width + MINIMAP_PAD * 2;
-    this.block('minimap', screen, miniHeight, () => this.drawMinimap(view));
+    this.block('minimap', screen, minimapHeight(view.map), () => this.drawMinimap(view));
     this.block('banner', screen, undefined, () => this.drawBanners(dt));
 
     const self = view.players.find((p) => p.id === view.selfId);
@@ -98,12 +109,12 @@ export class Hud {
    */
   private block(id: string, screen: { width: number; height: number }, height: number | undefined, draw: () => void) {
     const def = HUD_BLOCKS.find((b) => b.id === id)!;
-    const base = { width: def.width, height: height ?? def.height };
-    const rect = resolveBlock(getBlockConfig(LAYOUT, 'hud', id), base, screen);
+    const baseWidth = def.width;
+    const rect = hudBlockRect(id, screen, height);
     const ctx = this.r.ctx;
     ctx.save();
     ctx.translate(rect.x, rect.y);
-    ctx.scale(rect.w / base.width, rect.w / base.width);
+    ctx.scale(rect.w / baseWidth, rect.w / baseWidth);
     draw();
     ctx.restore();
   }

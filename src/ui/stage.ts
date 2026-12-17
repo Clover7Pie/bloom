@@ -3,7 +3,7 @@
 //   原始大小 = 區塊在參考縮放下的實際 DOM 尺寸（寬度固定，高度由內容撐開後量測）
 //   實際呈現 = 左上角放在換算出的位置，再用 CSS transform: scale(畫面高度 ÷ 1080 × 縮放倍率)
 import layoutJson from './layout.json';
-import { blockCss, getBlockConfig, resolveBlock, SCREEN_BLOCKS, type LayoutFile, type LayoutScreen } from './layout';
+import { blockCss, currentLayout, getBlockConfig, resolveBlock, SCREEN_BLOCKS, type LayoutFile, type LayoutScreen } from './layout';
 
 const LAYOUT = layoutJson as LayoutFile;
 
@@ -28,7 +28,7 @@ export function createStage(screen: LayoutScreen, blocks: HTMLElement[]): HTMLEl
 }
 
 /** 依版面檔排好舞台上每個區塊的位置與縮放（舞台必須已經放進文件，才量得到大小）。 */
-export function layoutStage(stage: HTMLElement, screen: LayoutScreen, file: LayoutFile = LAYOUT): void {
+export function layoutStage(stage: HTMLElement, screen: LayoutScreen, file: LayoutFile = currentLayout(LAYOUT)): void {
   const screenSize = { width: stage.clientWidth, height: stage.clientHeight };
   if (screenSize.width <= 0 || screenSize.height <= 0) return;
   const blocks = Array.from(stage.querySelectorAll<HTMLElement>(':scope > .block[data-block]'));
@@ -51,8 +51,8 @@ export function layoutStage(stage: HTMLElement, screen: LayoutScreen, file: Layo
  * 讓舞台隨視窗大小與區塊內容高度的變化重新排版。回傳停止監聽的函式。
  * 區塊的內容高度會變（例如預覽換武器，面板文字長短不同），錨點在下緣或中間的區塊位置就要跟著重算。
  */
-export function watchStage(stage: HTMLElement, screen: LayoutScreen, file: LayoutFile = LAYOUT): () => void {
-  const relayout = () => layoutStage(stage, screen, file);
+export function watchStage(stage: HTMLElement, screen: LayoutScreen, file?: LayoutFile): () => void {
+  const relayout = () => layoutStage(stage, screen, file ?? currentLayout(LAYOUT)); // 每次重排才取版面，調整頁換了覆寫版面也跟得上
   relayout();
   const observer = new ResizeObserver(relayout);
   observer.observe(stage);

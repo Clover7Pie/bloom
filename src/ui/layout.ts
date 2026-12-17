@@ -69,6 +69,11 @@ export function resolveBlock(config: BlockConfig, base: Size, screen: Size): Rec
   };
 }
 
+/** 版面檔裡數值的合理範圍：偏移的絕對值（參考畫面單位）與縮放倍率。超出範圍的值視為不合法。 */
+export const MAX_OFFSET = 10000;
+export const MIN_SCALE = 0.1;
+export const MAX_SCALE = 10;
+
 /** 九個錨點，順序即平手時的優先順序。 */
 export const ANCHORS: readonly Anchor[] = ['tl', 't', 'tr', 'l', 'c', 'r', 'bl', 'b', 'br'];
 
@@ -214,4 +219,47 @@ export function getBlockConfig(file: LayoutFile, screen: LayoutScreen, id: strin
 /** 區塊換成 CSS 定位所需的數字：左上角座標（像素）與縮放（相對於區塊原始寬度）。 */
 export function blockCss(rect: Rect, baseWidth: number): { left: number; top: number; scale: number } {
   return { left: rect.x, top: rect.y, scale: baseWidth > 0 ? rect.w / baseWidth : 1 };
+}
+
+// ── 執行期版面覆寫（給調整頁的預覽用；正式遊戲從不呼叫 setLayoutOverride，所以永遠用版面檔）──
+let layoutOverride: LayoutFile | null = null;
+
+/** 把目前使用的版面換成另一份（調整頁預覽拖曳結果）；傳 null 回到版面檔。 */
+export function setLayoutOverride(file: LayoutFile | null): void {
+  layoutOverride = file;
+}
+
+/** 目前該用的版面：有覆寫就用覆寫，否則用傳入的預設版面檔。畫面每次排版時才呼叫，不要把結果存起來。 */
+export function currentLayout(base: LayoutFile): LayoutFile {
+  return layoutOverride ?? base;
+}
+
+export type Corner = 'tl' | 'tr' | 'bl' | 'br';
+
+/**
+ * 拉邊角縮放：被拉的邊角跟著指標，對角固定不動，長寬比不變。
+ * 寬度取「水平拉出的距離」與「垂直拉出的距離換成寬度」中較大的那個，並限制在 [minWidth, 畫面放得下的最大寬度（還可再用 maxWidthLimit 壓低）]；
+ * 縮放後若超出畫面，整個矩形往畫面內推回。
+ */
+export function resizeFromCorner(rect: Rect, corner: Corner, pointer: { x: number; y: number }, screen: Size, minWidth: number, maxWidthLimit = Infinity): Rect {
+  const ratio = rect.h / rect.w;
+  const fixedX = corner === 'tl' || corner === 'bl' ? rect.x + rect.w : rect.x;
+  const fixedY = corner === 'tl' || corner === 'tr' ? rect.y + rect.h : rect.y;
+  const maxWidth = Math.min(screen.width, screen.height / ratio, maxWidthLimit);
+  const want = Math.max(Math.abs(pointer.x - fixedX), Math.abs(pointer.y - fixedY) / ratio);
+  const w = Math.min(maxWidth, Math.max(Math.min(minWidth, maxWidth), want));
+  const h = w * ratio;
+  const x = corner === 'tl' || corner === 'bl' ? fixedX - w : fixedX;
+  const y = corner === 'tl' || corner === 'tr' ? fixedY - h : fixedY;
+  return {
+    x: Math.min(screen.width - w, Math.max(0, x)),
+    y: Math.min(screen.height - h, Math.max(0, y)),
+    w,
+    h,
+  };
+}
+
+/** resolveBlock 的反運算：矩形寬度 → 縮放倍率（baseWidth 是區塊的原始寬度）。 */
+export function scaleFromRect(rect: Rect, baseWidth: number, screen: Size): number {
+  return rect.w / (baseWidth * unitScale(screen));
 }

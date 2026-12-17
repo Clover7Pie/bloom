@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { blockCss, getBlockConfig, HUD_BLOCKS, resolveBlock, SCREEN_BLOCKS, snapToAnchor, type BlockConfig, type LayoutScreen, type Rect } from './layout';
+import { afterEach } from 'vitest';
+import { blockCss, currentLayout, getBlockConfig, HUD_BLOCKS, resolveBlock, scaleFromRect, SCREEN_BLOCKS, resizeFromCorner, setLayoutOverride, snapToAnchor, type BlockConfig, type LayoutFile, type LayoutScreen, type Rect } from './layout';
 import layoutFile from './layout.json';
 
 const BASE = { width: 200, height: 100 };
@@ -304,5 +305,60 @@ describe('區塊的 CSS 定位', () => {
 
   it('原始寬度是 0 時縮放用 1，不會產生 NaN 或無限大', () => {
     expect(blockCss({ x: 0, y: 0, w: 0, h: 0 }, 0).scale).toBe(1);
+  });
+});
+
+describe('執行期版面覆寫', () => {
+  afterEach(() => setLayoutOverride(null));
+  const base: LayoutFile = { hud: { minimap: { anchor: 'tr', x: 10, y: 10, scale: 1 } } };
+
+  it('沒有覆寫時用預設版面檔', () => {
+    expect(currentLayout(base)).toBe(base);
+  });
+
+  it('設定覆寫後，取用的版面換成覆寫的內容；傳 null 就回到預設', () => {
+    const override: LayoutFile = { hud: { minimap: { anchor: 'bl', x: 30, y: 40, scale: 2 } } };
+    setLayoutOverride(override);
+    expect(getBlockConfig(currentLayout(base), 'hud', 'minimap')).toEqual({ anchor: 'bl', x: 30, y: 40, scale: 2 });
+    setLayoutOverride(null);
+    expect(getBlockConfig(currentLayout(base), 'hud', 'minimap')).toEqual({ anchor: 'tr', x: 10, y: 10, scale: 1 });
+  });
+});
+
+describe('拉邊角縮放', () => {
+  const screen = { width: 1920, height: 1080 };
+  const rect: Rect = { x: 100, y: 100, w: 200, h: 100 };
+
+  it('拉右下角：左上角不動，等比例放大成寬 400、高 200', () => {
+    const r = resizeFromCorner(rect, 'br', { x: 500, y: 300 }, screen, 20);
+    expect(r).toEqual({ x: 100, y: 100, w: 400, h: 200 });
+  });
+
+  it('拉左上角：右下角不動；以放得比較大的那一軸為準', () => {
+    // 右下角固定在 (300, 200)；指標到 (50, 50)：水平 250、垂直 150，垂直換成寬度 = 150 / 0.5 = 300
+    const r = resizeFromCorner(rect, 'tl', { x: 50, y: 50 }, screen, 20);
+    expect(r).toEqual({ x: 0, y: 50, w: 300, h: 150 });
+  });
+
+  it('縮到比下限還小時停在下限寬度', () => {
+    const r = resizeFromCorner(rect, 'br', { x: 101, y: 101 }, screen, 40);
+    expect(r.w).toBe(40);
+    expect(r.h).toBe(20);
+  });
+
+  it('放大到超出畫面時，停在畫面放得下的最大尺寸，並留在畫面內', () => {
+    const r = resizeFromCorner(rect, 'br', { x: 9000, y: 9000 }, screen, 20);
+    // 長寬比 2:1：寬度最多 1920（高 960）；放大後左邊界會超出，往左推回畫面內
+    expect(r).toEqual({ x: 0, y: 100, w: 1920, h: 960 });
+  });
+
+  it('有指定寬度上限時，放大最多到上限（縮放倍率才不會超出版面檔允許的範圍）', () => {
+    const r = resizeFromCorner(rect, 'br', { x: 1500, y: 900 }, screen, 20, 600);
+    expect(r).toEqual({ x: 100, y: 100, w: 600, h: 300 });
+  });
+
+  it('縮放倍率由矩形寬度推回：寬 400、原始寬 200、倍率 1 的畫面 → 2；1366×768 下同一個設定的寬度 284.4444 也是 2', () => {
+    expect(scaleFromRect({ x: 0, y: 0, w: 400, h: 200 }, 200, screen)).toBeCloseTo(2, 6);
+    expect(scaleFromRect({ x: 0, y: 0, w: 284.4444, h: 142.2222 }, 200, { width: 1366, height: 768 })).toBeCloseTo(2, 4);
   });
 });

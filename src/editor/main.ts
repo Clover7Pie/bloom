@@ -7,7 +7,9 @@ import { API_BASE } from './api';
 import type { FieldInfo, FieldListing, SaveResult } from './backend';
 import { FIELD_SUBGROUPS } from './fieldDocs';
 import { checkDisplayValue } from './formats';
+import { createLayoutEditor, LAYOUT_TAB } from './layoutTab';
 import { applyRuntimeEdit } from './runtimeConfig';
+import { describeSave } from './saveStatus';
 import { WEAPON_GROUP_NOTES } from './weaponFieldDocs';
 
 const SESSION_KEY = 'bloom-editor-session';
@@ -66,6 +68,7 @@ async function start(root: HTMLElement) {
   }
 
   const fields = listing.fields;
+  const layoutEditor = await createLayoutEditor(() => refreshChrome()); // 「UI 版面」分頁（layoutTab.ts）
   const groups = [...listing.groups, ...(fields.some((f) => groupOf(f) === FALLBACK_GROUP) ? [FALLBACK_GROUP] : [])];
   /** 上次儲存的值（= 設定檔裡的值）；角度是度、頻率是每秒幾次，鍵見 keyOf */
   const baseline = new Map<string, number>();
@@ -76,7 +79,8 @@ async function start(root: HTMLElement) {
   const invalid = new Set<string>();
 
   const session = loadSession();
-  let tab = session.tab && groups.includes(session.tab) ? session.tab : groups[0];
+  const tabNames = [...groups, LAYOUT_TAB];
+  let tab = session.tab && tabNames.includes(session.tab) ? session.tab : groups[0];
   let status: { text: string; kind: '' | 'dirty' | 'error' } = { text: '', kind: '' };
   let saving = false;
 
@@ -91,7 +95,7 @@ async function start(root: HTMLElement) {
   const bodyEl = el('div', 'ed-body');
   root.replaceChildren(bar, tabsEl, bodyEl);
 
-  const dirty = () => edits.size > 0;
+  const dirty = () => edits.size > 0 || layoutEditor.dirtyCount() > 0;
 
   function persist() {
     const active = document.activeElement;
@@ -104,13 +108,16 @@ async function start(root: HTMLElement) {
     saveBtn.disabled = saving || !dirty() || invalid.size > 0;
     discardBtn.disabled = saving || (!dirty() && invalid.size === 0);
     if (invalid.size > 0) status = { text: '有欄位不是合法的數字，請先修正', kind: 'error' };
-    else if (dirty()) status = { text: `有 ${edits.size} 個欄位改過、還沒儲存`, kind: 'dirty' };
+    else if (dirty()) {
+      const parts = [edits.size > 0 ? `${edits.size} 個欄位` : '', layoutEditor.dirtyCount() > 0 ? `${layoutEditor.dirtyCount()} 個版面區塊` : ''].filter(Boolean);
+      status = { text: `有 ${parts.join('、')}改過、還沒儲存`, kind: 'dirty' };
+    }
     else if (status.kind !== '') status = { text: '', kind: '' };
     statusEl.textContent = status.text;
     statusEl.className = `ed-status ${status.kind}`;
     for (const btn of tabsEl.querySelectorAll<HTMLButtonElement>('.ed-tab')) {
       const group = btn.dataset.group as string;
-      const n = fields.filter((f) => groupOf(f) === group && edits.has(keyOf(f))).length;
+      const n = group === LAYOUT_TAB ? layoutEditor.dirtyCount() : fields.filter((f) => groupOf(f) === group && edits.has(keyOf(f))).length;
       btn.querySelector('.count')?.remove();
       if (n > 0) btn.append(el('span', 'count', String(n)));
     }
@@ -118,7 +125,7 @@ async function start(root: HTMLElement) {
 
   function renderTabs() {
     tabsEl.replaceChildren(
-      ...groups.map((group) => {
+      ...tabNames.map((group) => {
         const btn = el('button', 'ed-tab', group);
         btn.dataset.group = group;
         btn.setAttribute('role', 'tab');
@@ -220,6 +227,11 @@ async function start(root: HTMLElement) {
   }
 
   function renderBody() {
+    if (tab === LAYOUT_TAB) {
+      if (!layoutEditor.isMounted()) layoutEditor.mount(bodyEl);
+      return;
+    }
+    layoutEditor.unmount();
     const subOrder = (f: FieldInfo) => (f.doc?.subgroup ? FIELD_SUBGROUPS.indexOf(f.doc.subgroup) : -1);
     // 武器組裡依 共通、主武器、大絕、能力評分 排列（原始碼裡能力評分在主武器之前）
     const inGroup = fields.filter((f) => groupOf(f) === tab).sort((a, b) => subOrder(a) - subOrder(b));
@@ -243,6 +255,7 @@ async function start(root: HTMLElement) {
     for (const key of new Set([...edits.keys(), ...invalid])) applyRuntimeEdit(RUNTIME_ROOTS, fields, key, baseline.get(key) as number);
     edits.clear();
     invalid.clear();
+    layoutEditor.discard();
     status = { text: '已放棄修改', kind: '' };
     renderBody();
     refreshChrome();
@@ -256,37 +269,33 @@ async function start(root: HTMLElement) {
     persist();
     // 以送出當下的修改為準：等回應期間又改的欄位，維持「未儲存」
     const sent = new Map(edits);
+    // 版面和數值同時送出：任何一個檔案寫入都會讓開發伺服器通知調整頁重新載入，不能等一個存完才送另一個。
+    // 兩邊各自成敗：只有真的存成功的那一邊才更新基準與「已修改」標示，訊息兩邊都如實顯示。
+    const layoutSaving = layoutEditor.save(); // 不會丟例外，失敗時回傳 { ok: false }
+    let valuesResult: SaveResult;
     try {
       const res = await fetch(`${API_BASE}/save`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ changes: Object.fromEntries(sent) }),
       });
-      const result = (await res.json()) as SaveResult;
-      saving = false;
-      if (result.ok) {
-        for (const [path, value] of sent) {
-          baseline.set(path, value);
-          if (edits.get(path) === value) edits.delete(path);
-        }
-        const count = result.changed.length;
-        renderBody();
-        refreshChrome();
-        status = { text: `已儲存 ${count} 個欄位；開著的遊戲分頁會自動重新載入`, kind: '' };
-        statusEl.textContent = status.text;
-        statusEl.className = 'ed-status';
-      } else {
-        status = { text: `儲存失敗：${result.error}`, kind: 'error' };
-        refreshChrome();
-        statusEl.textContent = status.text;
-        statusEl.className = 'ed-status error';
-      }
+      valuesResult = (await res.json()) as SaveResult;
     } catch (e) {
-      saving = false;
-      refreshChrome();
-      statusEl.textContent = `儲存失敗：${e instanceof Error ? e.message : e}`;
-      statusEl.className = 'ed-status error';
+      valuesResult = { ok: false, error: e instanceof Error ? e.message : String(e) };
     }
+    const layoutResult = await layoutSaving;
+    saving = false;
+    if (valuesResult.ok) {
+      for (const [path, value] of sent) {
+        baseline.set(path, value);
+        if (edits.get(path) === value) edits.delete(path);
+      }
+      renderBody();
+    }
+    refreshChrome();
+    status = describeSave(valuesResult.ok ? { ok: true, count: valuesResult.changed.length } : valuesResult, layoutResult);
+    statusEl.textContent = status.text;
+    statusEl.className = `ed-status ${status.kind}`;
   });
 
   // ── 離開頁面前的提醒；調整頁自己被重新載入時，保留分頁與捲動／選取位置 ──
